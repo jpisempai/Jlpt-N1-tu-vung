@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Inter", "Noto Sans JP", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-jp: "Noto Sans JP", "Inter", ui-sans-serif, system-ui, sans-serif;
+  --color-canvas: #F6FAFB;
+  --color-accent: #4F46E5;
+  --color-accent-hover: #4338CA;
+  --color-accent-soft: #EEF2FF;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #F6FAFB;
+    color: #0F172A;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    background-color: #F6FAFB;
+    overflow-x: hidden;
+  }
+}
+
+.font-jp {
+  font-family: var(--font-jp);
+}
+
+/* 3D Flashcard flip utilities */
+.perspective-1200 {
+  perspective: 1200px;
+}
+
+.transform-style-3d {
+  transform-style: preserve-3d;
+}
+
+.backface-hidden {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.rotate-y-180 {
+  transform: rotateY(180deg);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transition-transform,
+  .transition-all,
+  .transition-opacity {
+    transition-duration: 0.01ms !important;
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "JLPT N1 Từ Vựng",
+  "description": "Ứng dụng học từ vựng JLPT N1 chạy hoàn toàn trên trình duyệt với Flashcard SRS, Đề thi mô phỏng, Nghe & Nói, Nối từ, Ghép câu và Lật hình.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
