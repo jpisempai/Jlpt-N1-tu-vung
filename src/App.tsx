@@ -16,6 +16,9 @@ import {
   ArrowRight,
   AlertTriangle,
   Shuffle,
+  Sun,
+  Moon,
+  Monitor,
 } from 'lucide-react';
 import { DEFAULT_VOCAB } from './data/vocab';
 import {
@@ -107,6 +110,44 @@ export default function App() {
 
   const [activeTab, setActiveTab] = useState<MainTab>('flashcard');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [themeMode, setThemeMode] = useState<'light' | 'dark' | 'system'>(() => {
+    try {
+      const saved = window.localStorage.getItem('jlpt-n1-theme');
+      if (saved === 'light' || saved === 'dark' || saved === 'system') return saved;
+    } catch {
+      // Ignore storage errors
+    }
+    return 'system';
+  });
+  const [systemDark, setSystemDark] = useState(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : false
+  );
+  const isDark = themeMode === 'dark' || (themeMode === 'system' && systemDark);
+
+  useEffect(() => {
+    if (!window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (ev: MediaQueryListEvent) => setSystemDark(ev.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+    const meta = document.querySelector('meta[name="theme-color"]');
+    if (meta) meta.setAttribute('content', isDark ? '#0B1220' : '#4F46E5');
+    try {
+      window.localStorage.setItem('jlpt-n1-theme', themeMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [themeMode, isDark]);
+
+  const toggleQuickTheme = () => {
+    setThemeMode(isDark ? 'light' : 'dark');
+  };
   const [mixPickerOpen, setMixPickerOpen] = useState(false);
   const [mixSeed, setMixSeed] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
@@ -591,22 +632,34 @@ export default function App() {
             <span className="hidden sm:inline ml-1 text-slate-500">đã thuộc</span>
           </div>
 
-          <button
-            type="button"
-            onClick={() => setFilterOpen((o) => !o)}
-            className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
-              filterOpen || activeFilterCount > 0
-                ? 'bg-indigo-600 text-white'
-                : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-            }`}
-          >
-            {filterOpen ? (
-              <X className="w-3.5 h-3.5" />
-            ) : (
-              <SlidersHorizontal className="w-3.5 h-3.5" />
-            )}
-            Lọc{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={toggleQuickTheme}
+              title={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              aria-label={isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'}
+              className="w-[34px] h-[34px] rounded-lg bg-slate-100 text-slate-700 hover:bg-slate-200 flex items-center justify-center transition-colors"
+            >
+              {isDark ? <Sun className="w-4 h-4 text-amber-500" /> : <Moon className="w-4 h-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterOpen((o) => !o)}
+              className={`inline-flex items-center gap-1.5 min-h-[34px] px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                filterOpen || activeFilterCount > 0
+                  ? 'bg-indigo-600 text-white'
+                  : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+              }`}
+            >
+              {filterOpen ? (
+                <X className="w-3.5 h-3.5" />
+              ) : (
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+              )}
+              Lọc{activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+            </button>
+          </div>
         </div>
 
         {/* Collapsible Filter Drawer */}
@@ -886,6 +939,32 @@ export default function App() {
                       }`}
                     >
                       {g} từ
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Theme mode */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
+                <span className="text-xs font-medium text-slate-600">Giao diện:</span>
+                <div className="flex items-center gap-1.5">
+                  {([
+                    { key: 'light', label: 'Sáng', Icon: Sun },
+                    { key: 'dark', label: 'Tối', Icon: Moon },
+                    { key: 'system', label: 'Hệ thống', Icon: Monitor },
+                  ] as const).map(({ key, label, Icon }) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setThemeMode(key)}
+                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors ${
+                        themeMode === key
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                      }`}
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                      {label}
                     </button>
                   ))}
                 </div>
