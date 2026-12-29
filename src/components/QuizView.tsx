@@ -11,9 +11,12 @@ interface QuizViewProps {
   words: VocabItem[];
   allWords: VocabItem[];
   reflexBest: number;
+  showFurigana: boolean;
+  onToggleFurigana: () => void;
   onUpdateReflexBest: (score: number) => void;
   onStarWords: (ids: string[]) => void;
   onPracticeWord?: (id: string) => void;
+  onAnswerResult?: (id: string, ok: boolean, source: string) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
 }
 
@@ -28,15 +31,56 @@ export const QuizView: React.FC<QuizViewProps> = ({
   words,
   allWords,
   reflexBest,
+  showFurigana,
+  onToggleFurigana,
   onUpdateReflexBest,
   onStarWords,
   onPracticeWord,
+  onAnswerResult,
   onNotify,
 }) => {
   const [subTab, setSubTab] = useState<QuizSubTab>('5d');
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3">
+      {subTab === '5d' && (
+        <FiveDimQuiz
+          words={words}
+          allWords={allWords}
+          onStarWords={onStarWords}
+          onPracticeWord={onPracticeWord}
+          onAnswerResult={onAnswerResult}
+        />
+      )}
+      {subTab === 'mock' && (
+        <JlptMockExam
+          words={words}
+          allWords={allWords}
+          onStarWords={onStarWords}
+          onNotify={onNotify}
+          onAnswerResult={onAnswerResult}
+        />
+      )}
+      {subTab === 'listen' && (
+        <ListenSpeakPractice
+          words={words}
+          allWords={allWords}
+          showFurigana={showFurigana}
+          onToggleFurigana={onToggleFurigana}
+          onPracticeWord={onPracticeWord}
+          onAnswerResult={onAnswerResult}
+        />
+      )}
+      {subTab === 'reflex' && (
+        <ReflexGame
+          words={words}
+          allWords={allWords}
+          bestScore={reflexBest}
+          onUpdateBest={onUpdateReflexBest}
+          onAnswerResult={onAnswerResult}
+        />
+      )}
+
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl overflow-x-auto">
         {SUB_TABS.map((t) => (
           <button
@@ -53,38 +97,6 @@ export const QuizView: React.FC<QuizViewProps> = ({
           </button>
         ))}
       </div>
-
-      {subTab === '5d' && (
-        <FiveDimQuiz
-          words={words}
-          allWords={allWords}
-          onStarWords={onStarWords}
-          onPracticeWord={onPracticeWord}
-        />
-      )}
-      {subTab === 'mock' && (
-        <JlptMockExam
-          words={words}
-          allWords={allWords}
-          onStarWords={onStarWords}
-          onNotify={onNotify}
-        />
-      )}
-      {subTab === 'listen' && (
-        <ListenSpeakPractice
-          words={words}
-          allWords={allWords}
-          onPracticeWord={onPracticeWord}
-        />
-      )}
-      {subTab === 'reflex' && (
-        <ReflexGame
-          words={words}
-          allWords={allWords}
-          bestScore={reflexBest}
-          onUpdateBest={onUpdateReflexBest}
-        />
-      )}
     </div>
   );
 };

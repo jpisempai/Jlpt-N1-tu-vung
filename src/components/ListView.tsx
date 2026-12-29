@@ -3,10 +3,13 @@ import { Play, Square, Star, Check, Volume2, ChevronDown, ChevronUp } from 'luci
 import { ProgressMap, VocabItem } from '../types/vocab';
 import { formatDueStatus } from '../utils/storage';
 import { speakJapanese, stopSpeech } from '../utils/tts';
+import { FuriganaText } from './FuriganaText';
 
 interface ListViewProps {
   words: VocabItem[];
   progress: ProgressMap;
+  showFurigana: boolean;
+  onToggleFurigana: () => void;
   onToggleStar: (id: string) => void;
   onToggleMastered: (id: string) => void;
 }
@@ -28,6 +31,8 @@ function loadReadMode(): ListReadMode {
 export const ListView: React.FC<ListViewProps> = ({
   words,
   progress,
+  showFurigana,
+  onToggleFurigana,
   onToggleStar,
   onToggleMastered,
 }) => {
@@ -152,6 +157,18 @@ export const ListView: React.FC<ListViewProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={onToggleFurigana}
+            className={`min-h-[36px] px-2.5 rounded-xl border text-xs font-medium transition-colors whitespace-nowrap ${
+              showFurigana
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            Furigana
+          </button>
+
           <div
             role="group"
             aria-label="Chế độ phát cả danh sách"
@@ -290,7 +307,14 @@ export const ListView: React.FC<ListViewProps> = ({
 
               {isReading && activeReadStage === 'example' && !isExpanded && w.exampleJp && (
                 <div className="px-4 pb-3 pt-0.5 text-xs text-indigo-900/90 border-t border-indigo-100/80 bg-indigo-50/70">
-                  <p className="font-jp text-sm text-slate-900 pt-1.5">{w.exampleJp}</p>
+                  <p className="font-jp text-sm text-slate-900 pt-1.5 leading-loose">
+                    <FuriganaText
+                      text={w.exampleJp}
+                      kanji={w.kanji}
+                      hira={w.hira}
+                      enabled={showFurigana}
+                    />
+                  </p>
                   {w.exampleVi && <p className="text-slate-600 mt-0.5">{w.exampleVi}</p>}
                 </div>
               )}
@@ -302,7 +326,14 @@ export const ListView: React.FC<ListViewProps> = ({
                   )}
                   <div className="flex items-start justify-between gap-2 pt-1">
                     <div>
-                      <p className="font-jp text-sm text-slate-900">{w.exampleJp}</p>
+                      <p className="font-jp text-sm text-slate-900 leading-loose">
+                        <FuriganaText
+                          text={w.exampleJp}
+                          kanji={w.kanji}
+                          hira={w.hira}
+                          enabled={showFurigana}
+                        />
+                      </p>
                       <p className="text-xs text-slate-500 mt-0.5">{w.exampleVi}</p>
                     </div>
                     <button
@@ -317,7 +348,14 @@ export const ListView: React.FC<ListViewProps> = ({
                   {w.extraExamples.map((ex, i) => (
                     <div key={i} className="flex items-start justify-between gap-2 pt-1.5 border-t border-slate-200/60">
                       <div>
-                        <p className="font-jp text-sm text-slate-800">{ex.jp}</p>
+                        <p className="font-jp text-sm text-slate-800 leading-loose">
+                          <FuriganaText
+                            text={ex.jp}
+                            kanji={w.kanji}
+                            hira={w.hira}
+                            enabled={showFurigana}
+                          />
+                        </p>
                         <p className="text-xs text-slate-500 mt-0.5">{ex.vi}</p>
                       </div>
                       <button

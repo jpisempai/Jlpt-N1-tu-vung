@@ -1,7 +1,13 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Star, CheckCircle2, XCircle, RotateCcw } from 'lucide-react';
 import { VocabItem } from '../../types/vocab';
 import { maskSentence, shuffle, splitIntoFourChunks } from '../../utils/japanese';
+import {
+  cleanKanjiOption,
+  cleanReadingOption,
+  isValidKanjiReadingItem,
+  pickHardDistractors,
+} from '../../utils/distractors';
 
 type MockSection = 'm1' | 'm2' | 'm4' | 'm8';
 
@@ -25,6 +31,7 @@ interface JlptMockExamProps {
   allWords: VocabItem[];
   onStarWords: (ids: string[]) => void;
   onNotify: (msg: string, type?: 'success' | 'error' | 'info') => void;
+  onAnswerResult?: (id: string, ok: boolean, source: string) => void;
 }
 
 const SECTION_META: Record<MockSection, { code: string; label: string; seconds: number }> = {
@@ -34,66 +41,67 @@ const SECTION_META: Record<MockSection, { code: string; label: string; seconds: 
   m8: { code: '問題8', label: 'Sắp xếp câu ★', seconds: 45 },
 };
 
-function pickSamePosDistractors(target: VocabItem, pool: VocabItem[], count = 3): VocabItem[] {
-  const samePos = shuffle(pool.filter((w) => w.id !== target.id && w.pos === target.pos));
-  const others = shuffle(pool.filter((w) => w.id !== target.id && w.pos !== target.pos));
-  return [...samePos, ...others].slice(0, count);
-}
-
 function buildQuestion(word: VocabItem, section: MockSection, pool: VocabItem[], idx: number): MockQuestion {
-  const distractors = pickSamePosDistractors(word, pool, 3);
-
   if (section === 'm1') {
-    const opts = shuffle([word.hira, ...distractors.map((d) => d.hira)]);
+    const distractors = pickHardDistractors(word, pool, 'reading', 3);
+    const cleanTargetK = cleanKanjiOption(word.kanji);
+    const cleanTargetH = cleanReadingOption(word.hira);
+    const masked = maskSentence(word.exampleJp, word.kanji, word.hira, `【${cleanTargetK}】`);
+    const opts = shuffle([cleanTargetH, ...distractors.map((d) => cleanReadingOption(d.hira))]);
     return {
       id: `q-${idx}-${word.id}`,
       section,
       word,
-      prompt: `「${word.kanji}」の読み方として最もよいものを一つ選びなさい。`,
-      subPrompt: word.exampleJp.includes(word.kanji) ? word.exampleJp : undefined,
+      prompt: `「${cleanTargetK}」の読み方として最もよいものを一つ選びなさい。`,
+      subPrompt: masked.found ? masked.masked : undefined,
       options: opts,
-      correctIndex: opts.indexOf(word.hira),
+      correctIndex: opts.indexOf(cleanTargetH),
     };
   }
 
   if (section === 'm2') {
-    const opts = shuffle([word.kanji, ...distractors.map((d) => d.kanji)]);
+    const distractors = pickHardDistractors(word, pool, 'kanji', 3);
+    const cleanTargetK = cleanKanjiOption(word.kanji);
+    const cleanTargetH = cleanReadingOption(word.hira);
+    const masked = maskSentence(word.exampleJp, word.kanji, word.hira, `【${cleanTargetH}】`);
+    const opts = shuffle([cleanTargetK, ...distractors.map((d) => cleanKanjiOption(d.kanji))]);
     return {
       id: `q-${idx}-${word.id}`,
       section,
       word,
-      prompt: `「${word.hira}」の漢字として最もよいものを一つ選びなさい。`,
-      subPrompt: word.meaning,
+      prompt: `「${cleanTargetH}」の漢字として最もよいものを一つ選びなさい。`,
+      subPrompt: masked.found ? masked.masked : word.meaning,
       options: opts,
-      correctIndex: opts.indexOf(word.kanji),
+      correctIndex: opts.indexOf(cleanTargetK),
     };
   }
 
   if (section === 'm4') {
+    const distractors = pickHardDistractors(word, pool, 'cloze', 3);
+    const cleanTargetK = cleanKanjiOption(word.kanji);
     const masked = maskSentence(word.exampleJp, word.kanji, word.hira, '（　　）');
     // Vietnamese meaning is deliberately hidden in 問題4
-    const opts = shuffle([word.kanji, ...distractors.map((d) => d.kanji)]);
+    const opts = shuffle([cleanTargetK, ...distractors.map((d) => cleanKanjiOption(d.kanji))]);
     return {
       id: `q-${idx}-${word.id}`,
       section,
       word,
       prompt: masked.masked,
       options: opts,
-      correctIndex: opts.indexOf(word.kanji),
+      correctIndex: opts.indexOf(cleanTargetK),
     };
   }
 
   // 問題8: ★ Sentence ordering (Vietnamese meaning hidden)
   const { prefix, chunks, suffix, starIndex } = splitIntoFourChunks(word.tokens, word.exampleJp);
-  const starChunk = chunks[starIndex] || chunks[chunks.length - 1];
-  const opts = shuffle([...chunks]);
+  const indexedOpts = shuffle(chunks.map((text, origIdx) => ({ text, isStar: origIdx === starIndex })));
   return {
     id: `q-${idx}-${word.id}`,
     section: 'm8',
     word,
     prompt: '次の文の ★ に入る最もよいものを一つ選びなさい。',
-    options: opts,
-    correctIndex: opts.indexOf(starChunk),
+    options: indexedOpts.map((o) => o.text),
+    correctIndex: indexedOpts.findIndex((o) => o.isStar),
     starPrefix: prefix,
     starSuffix: suffix,
     starIndex,
@@ -112,6 +120,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
   allWords,
   onStarWords,
   onNotify,
+  onAnswerResult,
 }) => {
   const [totalCount, setTotalCount] = useState<12 | 20 | 32>(12);
   const [enabled, setEnabled] = useState<Record<MockSection, boolean>>({
@@ -126,6 +135,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
   const [answers, setAnswers] = useState<Record<number, number>>({});
   const [currentIdx, setCurrentIdx] = useState(0);
   const [remaining, setRemaining] = useState(0);
+  const reportedExamRef = useRef(false);
 
   const pool = useMemo(() => (allWords.length >= 4 ? allWords : words), [allWords, words]);
 
@@ -141,15 +151,26 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
     const activeSecs = (Object.keys(enabled) as MockSection[]).filter((s) => enabled[s]);
     if (activeSecs.length === 0 || words.length < 4) return;
 
+    const kanjiPool = shuffle(words.filter(isValidKanjiReadingItem));
+    const maskPool = shuffle(
+      words.filter((w) => w.exampleJp && maskSentence(w.exampleJp, w.kanji, w.hira).found)
+    );
     const shuffledWords = shuffle(words);
+    const cursors: Record<MockSection, number> = { m1: 0, m2: 0, m4: 0, m8: 0 };
+
     const built: MockQuestion[] = [];
     for (let i = 0; i < totalCount; i++) {
       const sec = activeSecs[i % activeSecs.length];
-      const word = shuffledWords[i % shuffledWords.length];
+      let secPool = shuffledWords;
+      if ((sec === 'm1' || sec === 'm2') && kanjiPool.length > 0) secPool = kanjiPool;
+      else if (sec === 'm4' && maskPool.length > 0) secPool = maskPool;
+      const word = secPool[cursors[sec] % secPool.length];
+      cursors[sec] += 1;
       built.push(buildQuestion(word, sec, pool, i));
     }
 
     const totalSec = built.reduce((sum, q) => sum + SECTION_META[q.section].seconds, 0);
+    reportedExamRef.current = false;
     setQuestions(built);
     setAnswers({});
     setCurrentIdx(0);
@@ -160,18 +181,28 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
   useEffect(() => {
     if (phase !== 'running' || !useTimer) return;
     const timer = window.setInterval(() => {
-      setRemaining((r) => {
-        if (r <= 1) {
-          window.clearInterval(timer);
-          setPhase('result');
-          onNotify('Hết giờ làm bài! Đề thi đã được tự động nộp.', 'info');
-          return 0;
-        }
-        return r - 1;
-      });
+      setRemaining((r) => (r <= 1 ? 0 : r - 1));
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [phase, useTimer, onNotify]);
+  }, [phase, useTimer]);
+
+  useEffect(() => {
+    if (phase === 'running' && useTimer && remaining === 0 && questions.length > 0) {
+      setPhase('result');
+      onNotify('Hết giờ làm bài! Đề thi đã được tự động nộp.', 'info');
+    }
+  }, [phase, useTimer, remaining, questions.length, onNotify]);
+
+  // Report only answered exam questions to the Error Notebook once when finished
+  useEffect(() => {
+    if (phase !== 'result' || reportedExamRef.current || questions.length === 0) return;
+    reportedExamRef.current = true;
+    questions.forEach((q, i) => {
+      if (answers[i] === undefined) return;
+      const ok = answers[i] === q.correctIndex;
+      onAnswerResult?.(q.word.id, ok, 'Đề JLPT');
+    });
+  }, [phase, questions, answers, onAnswerResult]);
 
   const stats = useMemo(() => {
     if (phase !== 'result') return null;
@@ -264,7 +295,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
             })}
           </div>
           <p className="text-[11px] text-slate-500 mt-2">
-            Đáp án nhiễu ưu tiên chọn từ cùng từ loại (pos). 問題4 và 問題8 ẩn nghĩa tiếng Việt để sát đề thật.
+            Đáp án nhiễu ưu tiên chọn từ cùng từ loại. 問題4 và 問題8 ẩn nghĩa tiếng Việt để sát đề thật.
           </p>
         </div>
 
@@ -395,41 +426,60 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
   const answeredCount = Object.keys(answers).length;
 
   return (
-    <div className="space-y-4">
-      {/* Top status bar */}
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <div className="font-medium text-slate-600 tabular-nums">
-          Đã làm <strong className="text-slate-900">{answeredCount}/{questions.length}</strong>
-        </div>
-        <div className="flex items-center gap-2">
-          {useTimer && (
-            <span
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg font-semibold tabular-nums ${
-                remaining < 30 ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'
-              }`}
-            >
-              <Clock className="w-3.5 h-3.5" />
-              {formatClock(remaining)}
+    <div className="space-y-3">
+      {/* Question Card FIRST */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0 text-xs">
+            <span className="font-semibold text-indigo-700 truncate">
+              Câu {currentIdx + 1}/{questions.length} · {SECTION_META[q.section].code}
             </span>
-          )}
-          <button
-            type="button"
-            onClick={() => setPhase('setup')}
-            className="text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Hủy
-          </button>
-        </div>
-      </div>
+            {useTimer && (
+              <span
+                className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md font-semibold tabular-nums shrink-0 ${
+                  remaining < 30 ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'
+                }`}
+              >
+                <Clock className="w-3 h-3" />
+                {formatClock(remaining)}
+              </span>
+            )}
+          </div>
 
-      {/* Question Card */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-4">
-        <div className="text-xs font-medium text-indigo-700">
-          Câu {currentIdx + 1} · {SECTION_META[q.section].code} — {SECTION_META[q.section].label}
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              disabled={currentIdx === 0}
+              onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
+              className="min-h-[34px] px-2.5 rounded-lg bg-slate-100 text-slate-700 text-xs font-medium disabled:opacity-40"
+            >
+              ←
+            </button>
+            {currentIdx + 1 < questions.length ? (
+              <button
+                type="button"
+                onClick={() => setCurrentIdx((i) => i + 1)}
+                className={`min-h-[34px] px-3 rounded-lg text-xs font-semibold transition-colors ${
+                  answers[currentIdx] !== undefined
+                    ? 'bg-indigo-600 text-white hover:bg-indigo-700'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+              >
+                Tiếp →
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setPhase('result')}
+                className="min-h-[34px] px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+              >
+                Nộp bài
+              </button>
+            )}
+          </div>
         </div>
 
-        <div className="space-y-2">
+        <div className="space-y-1.5">
           <p className="font-jp text-base sm:text-lg font-medium text-slate-900 leading-relaxed">
             {q.prompt}
           </p>
@@ -437,7 +487,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
             <p className="text-xs sm:text-sm text-slate-500 font-jp">{q.subPrompt}</p>
           )}
           {q.section === 'm8' && (
-            <div className="mt-2 p-3 rounded-xl bg-slate-50 font-jp text-sm sm:text-base text-slate-800 leading-loose flex flex-wrap items-center gap-1.5">
+            <div className="mt-1.5 p-2.5 rounded-xl bg-slate-50 font-jp text-sm sm:text-base text-slate-800 leading-loose flex flex-wrap items-center gap-1.5">
               {q.starPrefix && <span>{q.starPrefix}</span>}
               {[0, 1, 2, 3].map((slot) => (
                 <span
@@ -464,7 +514,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
                 key={optIdx}
                 type="button"
                 onClick={() => setAnswers((prev) => ({ ...prev, [currentIdx]: optIdx }))}
-                className={`min-h-[50px] px-4 py-2.5 rounded-xl border text-left flex items-center gap-3 transition-colors ${
+                className={`min-h-[48px] px-3.5 py-2 rounded-xl border text-left flex items-center gap-3 transition-colors ${
                   selected
                     ? 'bg-indigo-600 border-indigo-600 text-white'
                     : 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-indigo-50 hover:border-indigo-300'
@@ -482,47 +532,31 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
             );
           })}
         </div>
+      </div>
 
-        <div className="flex items-center justify-between gap-2 pt-2">
-          <button
-            type="button"
-            disabled={currentIdx === 0}
-            onClick={() => setCurrentIdx((i) => Math.max(0, i - 1))}
-            className="min-h-[42px] px-4 rounded-xl bg-slate-100 text-slate-700 text-sm font-medium disabled:opacity-40"
-          >
-            ← Trước
-          </button>
-          {currentIdx + 1 < questions.length ? (
+      {/* Question Jump Palette & Exam Controls BELOW */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-3.5 space-y-2.5">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-semibold text-slate-600 tabular-nums">
+            Đã làm <strong className="text-slate-900">{answeredCount}/{questions.length}</strong>
+          </span>
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => setCurrentIdx((i) => i + 1)}
-              className="min-h-[42px] px-5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
+              onClick={() => setPhase('setup')}
+              className="text-slate-500 hover:text-slate-800 inline-flex items-center gap-1"
             >
-              Câu tiếp →
+              <RotateCcw className="w-3.5 h-3.5" />
+              Hủy
             </button>
-          ) : (
             <button
               type="button"
               onClick={() => setPhase('result')}
-              className="min-h-[42px] px-5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
+              className="font-semibold text-indigo-600 hover:underline"
             >
-              Nộp bài
+              Nộp bài ngay
             </button>
-          )}
-        </div>
-      </div>
-
-      {/* Question Jump Palette */}
-      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-2.5">
-        <div className="flex items-center justify-between">
-          <span className="text-xs font-semibold text-slate-600">Bảng nhảy câu</span>
-          <button
-            type="button"
-            onClick={() => setPhase('result')}
-            className="text-xs font-semibold text-indigo-600 hover:underline"
-          >
-            Nộp bài ngay
-          </button>
+          </div>
         </div>
         <div className="grid grid-cols-6 sm:grid-cols-10 gap-1.5">
           {questions.map((_, i) => {
@@ -533,7 +567,7 @@ export const JlptMockExam: React.FC<JlptMockExamProps> = ({
                 key={i}
                 type="button"
                 onClick={() => setCurrentIdx(i)}
-                className={`h-9 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
+                className={`h-8 rounded-lg text-xs font-semibold tabular-nums transition-colors ${
                   isCur
                     ? 'bg-indigo-600 text-white'
                     : isDone

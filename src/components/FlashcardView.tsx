@@ -18,11 +18,14 @@ import {
 } from '../utils/storage';
 import { speakJapanese } from '../utils/tts';
 import { shuffle } from '../utils/japanese';
+import { FuriganaText } from './FuriganaText';
 
 interface FlashcardViewProps {
   words: VocabItem[];
   progress: ProgressMap;
   prefs: UiPrefs;
+  showFurigana: boolean;
+  onToggleFurigana: () => void;
   onUpdatePrefs: (next: UiPrefs) => void;
   onToggleStar: (id: string) => void;
   onToggleMastered: (id: string) => void;
@@ -44,6 +47,8 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
   words,
   progress,
   prefs,
+  showFurigana,
+  onToggleFurigana,
   onUpdatePrefs,
   onToggleStar,
   onToggleMastered,
@@ -150,62 +155,36 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Top toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="text-xs text-slate-500 tabular-nums">
+    <div className="space-y-3">
+      {/* Slim top counter + quick Prev/Next */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-xs text-slate-500 tabular-nums truncate">
           <span className="font-semibold text-slate-800">{index + 1} / {deck.length}</span>
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span>{current.chapter}</span>
           <span className="mx-1.5" aria-hidden="true">·</span>
           <span>{current.lesson}</span>
-          <span className="mx-1.5" aria-hidden="true">·</span>
-          <span className="text-indigo-600">{formatDueStatus(wordProg?.srs)}</span>
+          <span className="mx-1.5 hidden sm:inline" aria-hidden="true">·</span>
+          <span className="text-indigo-600 hidden sm:inline">{formatDueStatus(wordProg?.srs)}</span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            onClick={() => onUpdatePrefs({ ...prefs, showHira: !prefs.showHira })}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              prefs.showHira
-                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                : 'bg-white border-slate-200 text-slate-500'
-            }`}
+            onClick={goPrev}
+            className="min-w-[34px] min-h-[34px] rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 flex items-center justify-center transition-colors"
+            aria-label="Thẻ trước"
           >
-            {prefs.showHira ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            Hira
+            <ChevronLeft className="w-4 h-4" />
           </button>
           <button
             type="button"
-            onClick={() => onUpdatePrefs({ ...prefs, showHanViet: !prefs.showHanViet })}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              prefs.showHanViet
-                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                : 'bg-white border-slate-200 text-slate-500'
-            }`}
+            onClick={goNext}
+            className="min-h-[34px] px-2.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold inline-flex items-center gap-0.5 transition-colors"
+            aria-label="Thẻ tiếp"
           >
-            Hán Việt
-          </button>
-          <button
-            type="button"
-            onClick={() => onUpdatePrefs({ ...prefs, showNote: !prefs.showNote })}
-            className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
-              prefs.showNote
-                ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
-                : 'bg-white border-slate-200 text-slate-500'
-            }`}
-          >
-            Ghi chú
-          </button>
-          <button
-            type="button"
-            onClick={handleShuffle}
-            className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors"
-            title="Xáo trộn thứ tự thẻ"
-            aria-label="Xáo trộn thẻ"
-          >
-            <Shuffle className="w-3.5 h-3.5" />
+            Tiếp
+            <ChevronRight className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
@@ -216,7 +195,7 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
         onClick={() => setFlipped((f) => !f)}
       >
         <div
-          className={`relative w-full min-h-[360px] sm:min-h-[380px] transition-transform duration-300 ease-out transform-style-3d ${
+          className={`relative w-full min-h-[320px] sm:min-h-[360px] transition-transform duration-300 ease-out transform-style-3d ${
             flipped ? 'rotate-y-180' : ''
           }`}
         >
@@ -356,8 +335,13 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
                 <div className="text-[11px] font-medium text-slate-400 mb-1">Ví dụ chính</div>
                 <div className="flex items-start justify-between gap-2">
                   <div className="space-y-1">
-                    <p className="font-jp text-sm sm:text-base text-slate-900 leading-relaxed">
-                      {current.exampleJp}
+                    <p className="font-jp text-sm sm:text-base text-slate-900 leading-loose">
+                      <FuriganaText
+                        text={current.exampleJp}
+                        kanji={current.kanji}
+                        hira={current.hira}
+                        enabled={showFurigana}
+                      />
                     </p>
                     <p className="text-xs sm:text-sm text-slate-600">{current.exampleVi}</p>
                   </div>
@@ -379,7 +363,14 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
                   {current.extraExamples.map((ex, i) => (
                     <div key={i} className="flex items-start justify-between gap-2">
                       <div className="space-y-0.5">
-                        <p className="font-jp text-sm text-slate-800 leading-relaxed">{ex.jp}</p>
+                        <p className="font-jp text-sm text-slate-800 leading-loose">
+                          <FuriganaText
+                            text={ex.jp}
+                            kanji={current.kanji}
+                            hira={current.hira}
+                            enabled={showFurigana}
+                          />
+                        </p>
                         <p className="text-xs text-slate-500">{ex.vi}</p>
                       </div>
                       <button
@@ -447,6 +438,64 @@ export const FlashcardView: React.FC<FlashcardViewProps> = ({
         >
           Thẻ tiếp
           <ChevronRight className="w-4 h-4" />
+        </button>
+      </div>
+
+      {/* Display toggles moved BELOW card */}
+      <div className="flex flex-wrap items-center justify-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onUpdatePrefs({ ...prefs, showHira: !prefs.showHira })}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            prefs.showHira
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+              : 'bg-white border-slate-200 text-slate-500'
+          }`}
+        >
+          {prefs.showHira ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
+          Hira
+        </button>
+        <button
+          type="button"
+          onClick={onToggleFurigana}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            showFurigana
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+              : 'bg-white border-slate-200 text-slate-500'
+          }`}
+        >
+          Furigana
+        </button>
+        <button
+          type="button"
+          onClick={() => onUpdatePrefs({ ...prefs, showHanViet: !prefs.showHanViet })}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            prefs.showHanViet
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+              : 'bg-white border-slate-200 text-slate-500'
+          }`}
+        >
+          Hán Việt
+        </button>
+        <button
+          type="button"
+          onClick={() => onUpdatePrefs({ ...prefs, showNote: !prefs.showNote })}
+          className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+            prefs.showNote
+              ? 'bg-indigo-50 border-indigo-200 text-indigo-700'
+              : 'bg-white border-slate-200 text-slate-500'
+          }`}
+        >
+          Ghi chú
+        </button>
+        <button
+          type="button"
+          onClick={handleShuffle}
+          className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-white border border-slate-200 text-slate-600 hover:bg-slate-50 transition-colors"
+          title="Xáo trộn thứ tự thẻ"
+          aria-label="Xáo trộn thẻ"
+        >
+          <Shuffle className="w-3.5 h-3.5" />
         </button>
       </div>
 

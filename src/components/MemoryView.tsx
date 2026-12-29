@@ -109,8 +109,63 @@ export const MemoryView: React.FC<MemoryViewProps> = ({ words, onPracticeWord })
   const isDone = actualPairs > 0 && matchedIds.size === actualPairs;
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="space-y-3">
+      {isDone && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Trophy className="w-6 h-6 text-emerald-600 shrink-0" />
+            <div className="text-sm font-semibold text-emerald-900">
+              Hoàn thành sau {moves} lượt lật!
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={initGame}
+            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
+          >
+            Chơi lại
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+        {cards.map((card, i) => {
+          const isMatched = matchedIds.has(card.wordId);
+          const isRevealed = isMatched || openIdx.includes(i);
+
+          return (
+            <button
+              key={card.uid}
+              type="button"
+              onClick={() => handleFlip(i)}
+              className={`min-h-[76px] sm:min-h-[88px] p-2 rounded-2xl border flex items-center justify-center text-center transition-all active:scale-[0.97] ${
+                isMatched
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : isRevealed
+                    ? 'bg-white border-indigo-400 text-slate-900 shadow-sm'
+                    : 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+              }`}
+            >
+              {isRevealed ? (
+                <span
+                  className={
+                    card.isJp
+                      ? 'font-jp text-base sm:text-lg font-bold leading-snug'
+                      : 'text-[11px] sm:text-xs font-medium leading-snug line-clamp-3'
+                  }
+                >
+                  {card.label}
+                </span>
+              ) : (
+                <span className="font-jp text-xl font-bold text-indigo-200">N1</span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Options & stats moved BELOW the card grid */}
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs pt-1">
         <div className="flex items-center gap-1.5">
           <div className="flex p-0.5 bg-slate-100 rounded-lg">
             {([6, 8] as const).map((cnt) => (
@@ -161,60 +216,6 @@ export const MemoryView: React.FC<MemoryViewProps> = ({ words, onPracticeWord })
             Mới
           </button>
         </div>
-      </div>
-
-      {isDone && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <Trophy className="w-6 h-6 text-emerald-600 shrink-0" />
-            <div className="text-sm font-semibold text-emerald-900">
-              Hoàn thành sau {moves} lượt lật!
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={initGame}
-            className="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold"
-          >
-            Chơi lại
-          </button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-3 sm:grid-cols-4 gap-2.5">
-        {cards.map((card, i) => {
-          const isMatched = matchedIds.has(card.wordId);
-          const isRevealed = isMatched || openIdx.includes(i);
-
-          return (
-            <button
-              key={card.uid}
-              type="button"
-              onClick={() => handleFlip(i)}
-              className={`min-h-[86px] sm:min-h-[96px] p-2.5 rounded-2xl border flex items-center justify-center text-center transition-all active:scale-[0.97] ${
-                isMatched
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : isRevealed
-                    ? 'bg-white border-indigo-400 text-slate-900 shadow-sm'
-                    : 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
-              }`}
-            >
-              {isRevealed ? (
-                <span
-                  className={
-                    card.isJp
-                      ? 'font-jp text-base sm:text-lg font-bold leading-snug'
-                      : 'text-[11px] sm:text-xs font-medium leading-snug line-clamp-3'
-                  }
-                >
-                  {card.label}
-                </span>
-              ) : (
-                <span className="font-jp text-xl font-bold text-indigo-200">N1</span>
-              )}
-            </button>
-          );
-        })}
       </div>
     </div>
   );

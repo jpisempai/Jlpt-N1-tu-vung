@@ -111,9 +111,76 @@ export const MatchView: React.FC<MatchViewProps> = ({ words, onPracticeWord }) =
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-3 text-xs text-slate-600 tabular-nums">
+    <div className="space-y-3">
+      {isDone && (
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Trophy className="w-7 h-7 text-emerald-600 shrink-0" />
+            <div>
+              <div className="text-sm font-bold text-emerald-900">Hoàn thành ghép {pairCount} cặp!</div>
+              <div className="text-xs text-emerald-700 tabular-nums">
+                Thời gian: {seconds} giây · Số lượt: {moves}
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={initGame}
+            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
+          >
+            Chơi tiếp ván mới
+          </button>
+        </div>
+      )}
+
+      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+        {tiles.map((tile) => {
+          const isMatched = matchedIds.has(tile.wordId);
+          const isSelected = selected?.key === tile.key;
+          const isWrong = wrongKeys.includes(tile.key);
+
+          let cls = 'bg-white border-slate-200 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40';
+          if (isMatched) {
+            cls = 'bg-emerald-50 border-emerald-200 text-emerald-700 opacity-55 cursor-default';
+          } else if (isWrong) {
+            cls = 'bg-rose-50 border-rose-400 text-rose-800';
+          } else if (isSelected) {
+            cls = 'bg-indigo-600 border-indigo-600 text-white shadow-sm';
+          }
+
+          return (
+            <button
+              key={tile.key}
+              type="button"
+              disabled={isMatched}
+              onClick={() => handleTap(tile)}
+              className={`min-h-[68px] p-2.5 rounded-2xl border text-center flex flex-col items-center justify-center transition-all active:scale-[0.98] ${cls}`}
+            >
+              {tile.side === 'jp' ? (
+                <>
+                  <span className="inline-flex items-center gap-1.5 font-jp text-base sm:text-lg font-bold">
+                    {tile.label}
+                    <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-indigo-200' : 'text-slate-400'}`} />
+                  </span>
+                  {showHira && tile.sub && (
+                    <span className={`font-jp text-xs mt-0.5 ${isSelected ? 'text-indigo-100' : 'text-slate-500'}`}>
+                      {tile.sub}
+                    </span>
+                  )}
+                </>
+              ) : (
+                <span className="text-xs sm:text-sm font-medium leading-snug line-clamp-3">
+                  {tile.label}
+                </span>
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Controls & stats moved BELOW the board */}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <div className="flex items-center gap-2.5 text-xs text-slate-600 tabular-nums">
           <span className="inline-flex items-center gap-1 font-medium">
             <Timer className="w-3.5 h-3.5 text-indigo-600" />
             {seconds}s
@@ -147,73 +214,7 @@ export const MatchView: React.FC<MatchViewProps> = ({ words, onPracticeWord }) =
         </div>
       </div>
 
-      {isDone && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-5 flex flex-col sm:flex-row items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <Trophy className="w-7 h-7 text-emerald-600 shrink-0" />
-            <div>
-              <div className="text-sm font-bold text-emerald-900">Hoàn thành ghép {pairCount} cặp!</div>
-              <div className="text-xs text-emerald-700 tabular-nums">
-                Thời gian: {seconds} giây · Số lượt: {moves}
-              </div>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={initGame}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition-colors"
-          >
-            Chơi tiếp ván mới
-          </button>
-        </div>
-      )}
-
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        {tiles.map((tile) => {
-          const isMatched = matchedIds.has(tile.wordId);
-          const isSelected = selected?.key === tile.key;
-          const isWrong = wrongKeys.includes(tile.key);
-
-          let cls = 'bg-white border-slate-200 text-slate-800 hover:border-indigo-300 hover:bg-indigo-50/40';
-          if (isMatched) {
-            cls = 'bg-emerald-50 border-emerald-200 text-emerald-700 opacity-55 cursor-default';
-          } else if (isWrong) {
-            cls = 'bg-rose-50 border-rose-400 text-rose-800';
-          } else if (isSelected) {
-            cls = 'bg-indigo-600 border-indigo-600 text-white shadow-sm';
-          }
-
-          return (
-            <button
-              key={tile.key}
-              type="button"
-              disabled={isMatched}
-              onClick={() => handleTap(tile)}
-              className={`min-h-[76px] p-3 rounded-2xl border text-center flex flex-col items-center justify-center transition-all active:scale-[0.98] ${cls}`}
-            >
-              {tile.side === 'jp' ? (
-                <>
-                  <span className="inline-flex items-center gap-1.5 font-jp text-lg font-bold">
-                    {tile.label}
-                    <Volume2 className={`w-3.5 h-3.5 shrink-0 ${isSelected ? 'text-indigo-200' : 'text-slate-400'}`} />
-                  </span>
-                  {showHira && tile.sub && (
-                    <span className={`font-jp text-xs mt-0.5 ${isSelected ? 'text-indigo-100' : 'text-slate-500'}`}>
-                      {tile.sub}
-                    </span>
-                  )}
-                </>
-              ) : (
-                <span className="text-xs sm:text-sm font-medium leading-snug line-clamp-3">
-                  {tile.label}
-                </span>
-              )}
-            </button>
-          );
-        })}
-      </div>
-
-      <p className="text-center text-xs text-slate-400">
+      <p className="text-center text-[11px] text-slate-400">
         Chạm một từ tiếng Nhật (tự động phát âm) và nghĩa tiếng Việt tương ứng để ghép cặp.
       </p>
     </div>

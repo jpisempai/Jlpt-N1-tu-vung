@@ -1,7 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Volume2, RotateCcw, Star, CheckCircle2, XCircle, Turtle } from 'lucide-react';
 import { VocabItem } from '../../types/vocab';
 import { shuffle } from '../../utils/japanese';
+import {
+  cleanKanjiOption,
+  cleanReadingOption,
+  DistractorMode,
+  isValidKanjiReadingItem,
+  pickHardDistractors,
+} from '../../utils/distractors';
 import { speakJapanese } from '../../utils/tts';
 
 type QuizDir = 'jp-vi' | 'listen-vi' | 'vi-jp' | 'kanji-hira' | 'hira-kanji';
@@ -11,6 +18,7 @@ interface FiveDimQuizProps {
   allWords: VocabItem[];
   onStarWords: (ids: string[]) => void;
   onPracticeWord?: (id: string) => void;
+  onAnswerResult?: (id: string, ok: boolean, source: string) => void;
 }
 
 const DIRECTIONS: Array<{ key: QuizDir; label: string }> = [
@@ -26,10 +34,15 @@ interface QuizQuestion {
   options: VocabItem[];
 }
 
-function buildOptions(target: VocabItem, pool: VocabItem[]): VocabItem[] {
-  const samePos = pool.filter((w) => w.id !== target.id && w.pos === target.pos);
-  const others = pool.filter((w) => w.id !== target.id && w.pos !== target.pos);
-  const distractors = [...shuffle(samePos), ...shuffle(others)].slice(0, 3);
+function buildOptions(target: VocabItem, pool: VocabItem[], dir: QuizDir): VocabItem[] {
+  const modeMap: Record<QuizDir, DistractorMode> = {
+    'jp-vi': 'meaning',
+    'listen-vi': 'listen-meaning',
+    'vi-jp': 'vi-jp',
+    'kanji-hira': 'reading',
+    'hira-kanji': 'kanji',
+  };
+  const distractors = pickHardDistractors(target, pool, modeMap[dir], 3);
   return shuffle([target, ...distractors]);
 }
 
@@ -38,6 +51,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
   allWords,
   onStarWords,
   onPracticeWord,
+  onAnswerResult,
 }) => {
   const [dir, setDir] = useState<QuizDir>('jp-vi');
   const [countChoice, setCountChoice] = useState<10 | 20 | 30 | 'all'>(10);
@@ -49,20 +63,36 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
   const [streak, setStreak] = useState(0);
   const [bestStreak, setBestStreak] = useState(0);
   const [wrongWords, setWrongWords] = useState<VocabItem[]>([]);
+  const pendingResultRef = useRef<{ id: string; ok: boolean; source: string } | null>(null);
+  const onAnswerResultRef = useRef(onAnswerResult);
+  onAnswerResultRef.current = onAnswerResult;
+
+  const flushPendingResult = () => {
+    const pending = pendingResultRef.current;
+    if (!pending) return;
+    pendingResultRef.current = null;
+    onAnswerResultRef.current?.(pending.id, pending.ok, pending.source);
+  };
+
+  useEffect(() => {
+    return () => {
+      flushPendingResult();
+    };
+  }, []);
 
   const distractorPool = useMemo(() => (allWords.length >= 4 ? allWords : words), [allWords, words]);
 
   const startSession = (sourceWords: VocabItem[], limitAll = false) => {
     const validSource =
       dir === 'kanji-hira' || dir === 'hira-kanji'
-        ? sourceWords.filter((w) => w.kanji && w.hira)
+        ? sourceWords.filter(isValidKanjiReadingItem)
         : sourceWords;
-    const pool = validSource.length > 0 ? validSource : sourceWords;
+    const pool = validSource.length >= 4 ? validSource : validSource.length > 0 ? validSource : sourceWords;
     const targetCount = limitAll || countChoice === 'all' ? pool.length : Math.min(countChoice, pool.length);
     const chosen = shuffle(pool).slice(0, targetCount);
     const built = chosen.map((target) => ({
       target,
-      options: buildOptions(target, distractorPool),
+      options: buildOptions(target, distractorPool, dir),
     }));
 
     setQuestions(built);
@@ -86,6 +116,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
     setPickedId(optId);
     const ok = optId === current.target.id;
     onPracticeWord?.(current.target.id);
+    pendingResultRef.current = { id: current.target.id, ok, source: 'Quiz 5 chiều' };
     if (ok) {
       setScore((s) => s + 1);
       setStreak((st) => {
@@ -102,6 +133,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
   };
 
   const handleNext = () => {
+    flushPendingResult();
     if (idx + 1 >= questions.length) {
       setPhase('result');
       return;
@@ -258,40 +290,49 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
   const target = current.target;
   const renderOptionText = (opt: VocabItem) => {
     if (dir === 'jp-vi' || dir === 'listen-vi') return { main: opt.meaning, isJp: false };
-    if (dir === 'vi-jp') return { main: opt.kanji, sub: opt.hira !== opt.kanji ? opt.hira : undefined, isJp: true };
-    if (dir === 'kanji-hira') return { main: opt.hira, isJp: true };
-    return { main: opt.kanji, isJp: true };
+    if (dir === 'vi-jp') {
+      return {
+        main: cleanKanjiOption(opt.kanji),
+        sub: pickedId !== null && opt.hira !== opt.kanji ? cleanReadingOption(opt.hira) : undefined,
+        isJp: true,
+      };
+    }
+    if (dir === 'kanji-hira') return { main: cleanReadingOption(opt.hira), isJp: true };
+    return { main: cleanKanjiOption(opt.kanji), isJp: true };
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between text-xs text-slate-600 tabular-nums">
-        <span>
-          Câu <strong className="text-slate-900">{idx + 1}/{questions.length}</strong>
-          <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-          Điểm: <strong className="text-indigo-700">{score}</strong>
-          <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-          Streak: <strong className="text-amber-600">{streak}</strong>
-        </span>
-        <button
-          type="button"
-          onClick={() => setPhase('setup')}
-          className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-900 font-medium"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          Đổi chế độ
-        </button>
-      </div>
+    <div className="space-y-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <div className="text-xs text-slate-600 tabular-nums truncate">
+            Câu <strong className="text-slate-900">{idx + 1}/{questions.length}</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Điểm: <strong className="text-indigo-700">{score}</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            <strong className="text-amber-600">{streak}🔥</strong>
+          </div>
+          <button
+            type="button"
+            onClick={handleNext}
+            className={`min-h-[34px] px-3.5 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              pickedId !== null
+                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+            }`}
+          >
+            {idx + 1 >= questions.length ? 'Xem KQ →' : 'Tiếp →'}
+          </button>
+        </div>
 
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 space-y-5">
-        <div className="text-center py-4">
+        <div className="text-center py-2">
           {dir === 'listen-vi' ? (
             <div className="space-y-3">
               <div className="flex items-center justify-center gap-2.5">
                 <button
                   type="button"
                   onClick={() => speakJapanese(target.kanji || target.hira, 1)}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
                 >
                   <Volume2 className="w-4 h-4" />
                   Nghe từ (1.0x)
@@ -299,7 +340,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
                 <button
                   type="button"
                   onClick={() => speakJapanese(target.kanji || target.hira, 0.7)}
-                  className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium transition-colors"
                 >
                   <Turtle className="w-4 h-4" />
                   Chậm 0.7x
@@ -308,7 +349,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
               {pickedId === null ? (
                 <p className="text-xs text-slate-400">Chữ Nhật được ẩn cho đến khi bạn chọn đáp án</p>
               ) : (
-                <div className="pt-2">
+                <div className="pt-1">
                   <div className="font-jp text-2xl font-bold text-slate-900">{target.kanji}</div>
                   <div className="font-jp text-sm text-indigo-600 mt-0.5">{target.hira}</div>
                 </div>
@@ -316,37 +357,50 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
             </div>
           ) : dir === 'jp-vi' ? (
             <>
-              <div className="font-jp text-4xl font-bold text-slate-900">{target.kanji}</div>
+              <div className="font-jp text-3xl sm:text-4xl font-bold text-slate-900">{target.kanji}</div>
               {pickedId !== null && target.hira !== target.kanji && (
-                <div className="font-jp text-base text-indigo-600 mt-1.5">{target.hira}</div>
+                <div className="font-jp text-base text-indigo-600 mt-1">{target.hira}</div>
               )}
               <button
                 type="button"
                 onClick={() => speakJapanese(target.kanji || target.hira, 1)}
-                className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-xs font-medium text-slate-600 hover:text-indigo-700 transition-colors"
+                className="mt-2.5 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-indigo-50 text-xs font-medium text-slate-600 hover:text-indigo-700 transition-colors"
               >
                 <Volume2 className="w-3.5 h-3.5" />
                 Nghe phát âm
               </button>
             </>
           ) : dir === 'vi-jp' ? (
-            <div className="text-xl sm:text-2xl font-bold text-slate-900 leading-snug">
+            <div className="text-lg sm:text-2xl font-bold text-slate-900 leading-snug">
               {target.meaning}
             </div>
           ) : dir === 'kanji-hira' ? (
             <>
               <div className="text-xs text-slate-400 mb-1">Chọn cách đọc Hiragana đúng</div>
-              <div className="font-jp text-4xl font-bold text-slate-900">{target.kanji}</div>
+              <div className="font-jp text-3xl sm:text-4xl font-bold text-slate-900">
+                {cleanKanjiOption(target.kanji)}
+              </div>
             </>
           ) : (
             <>
               <div className="text-xs text-slate-400 mb-1">Chọn chữ Hán tương ứng</div>
-              <div className="font-jp text-4xl font-bold text-slate-900">{target.hira}</div>
+              <div className="font-jp text-3xl sm:text-4xl font-bold text-slate-900">
+                {cleanReadingOption(target.hira)}
+              </div>
             </>
           )}
         </div>
 
-        <div className="grid sm:grid-cols-2 gap-2.5">
+        {pickedId !== null && (
+          <div className="px-3 py-2 rounded-xl bg-slate-50 border border-slate-100 text-xs text-slate-600 text-center">
+            <span className="font-jp font-semibold text-slate-900">{target.kanji}</span>
+            <span className="font-jp text-indigo-600 ml-1">({target.hira})</span>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            <span>{target.meaning}</span>
+          </div>
+        )}
+
+        <div className="grid sm:grid-cols-2 gap-2">
           {current.options.map((opt) => {
             const label = renderOptionText(opt);
             const isCorrect = opt.id === target.id;
@@ -370,7 +424,7 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
                 type="button"
                 disabled={pickedId !== null}
                 onClick={() => handlePick(opt.id)}
-                className={`min-h-[56px] px-4 py-3 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${cls}`}
+                className={`min-h-[50px] px-3.5 py-2.5 rounded-xl border text-left flex items-center justify-between gap-2 transition-colors ${cls}`}
               >
                 <div className="min-w-0">
                   <div className={`text-sm font-medium leading-snug ${label.isJp ? 'font-jp text-base' : ''}`}>
@@ -390,24 +444,24 @@ export const FiveDimQuiz: React.FC<FiveDimQuizProps> = ({
             );
           })}
         </div>
+      </div>
 
-        {pickedId !== null && (
-          <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-t border-slate-100">
-            <div className="text-xs text-slate-600">
-              <span className="font-jp font-semibold text-slate-900">{target.kanji}</span>
-              <span className="font-jp text-indigo-600 ml-1">({target.hira})</span>
-              <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-              <span>{target.meaning}</span>
-            </div>
-            <button
-              type="button"
-              onClick={handleNext}
-              className="min-h-[42px] px-5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors whitespace-nowrap"
-            >
-              {idx + 1 >= questions.length ? 'Xem kết quả' : 'Câu tiếp →'}
-            </button>
-          </div>
-        )}
+      {/* Mode controls moved below play content */}
+      <div className="flex items-center justify-between gap-2 px-1 text-xs">
+        <span className="text-slate-500">
+          Chế độ: <strong className="text-slate-700">{DIRECTIONS.find((d) => d.key === dir)?.label}</strong>
+        </span>
+        <button
+          type="button"
+          onClick={() => {
+            flushPendingResult();
+            setPhase('setup');
+          }}
+          className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium"
+        >
+          <RotateCcw className="w-3.5 h-3.5" />
+          Đổi chế độ
+        </button>
       </div>
     </div>
   );

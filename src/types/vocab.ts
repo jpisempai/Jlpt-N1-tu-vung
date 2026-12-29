@@ -56,7 +56,18 @@ export interface StreakData {
   dailyGoal: number;
 }
 
-export type StatusFilter = 'all' | 'due' | 'unmastered' | 'starred' | 'mastered';
+export interface ErrorEntry {
+  wordId: string;
+  wrongCount: number;
+  correctStreak: number;
+  lastWrongAt: string; // ISO timestamp
+  lastCorrectAt?: string; // ISO timestamp of last eligible counted correct review
+  lastSource?: string;
+}
+
+export type ErrorBookMap = Record<string, ErrorEntry>;
+
+export type StatusFilter = 'all' | 'due' | 'errors' | 'unmastered' | 'starred' | 'mastered';
 
 export type MainTab = 'flashcard' | 'quiz' | 'match' | 'sentence' | 'memory' | 'list';
 
@@ -64,6 +75,8 @@ export interface FilterState {
   query: string;
   chapter: string;
   lesson: string;
+  selectedLessons: string[]; // `${chapter}::${lesson}` keys when multi-lesson mix mode is active
+  mixShuffle: boolean;
   status: StatusFilter;
 }
 
@@ -82,4 +95,5 @@ export interface BackupPayload {
   reflexBest: number;
   customWords: VocabItem[];
   prefs?: UiPrefs;
+  errorBook?: ErrorBookMap;
 }

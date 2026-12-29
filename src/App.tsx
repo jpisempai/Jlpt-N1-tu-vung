@@ -14,10 +14,13 @@ import {
   BookOpen,
   X,
   ArrowRight,
+  AlertTriangle,
+  Shuffle,
 } from 'lucide-react';
 import { DEFAULT_VOCAB } from './data/vocab';
 import {
   BackupPayload,
+  ErrorBookMap,
   FilterState,
   MainTab,
   ProgressMap,
@@ -31,12 +34,16 @@ import {
   calculateNextSrs,
   isWordDueToday,
   loadCustomWords,
+  loadErrorBook,
   loadPrefs,
   loadProgress,
   loadReflexBest,
   loadStreak,
+  recordErrorCorrect,
+  recordErrorWrong,
   recordWordReviewed,
   saveCustomWords,
+  saveErrorBook,
   savePrefs,
   saveProgress,
   saveReflexBest,
@@ -44,6 +51,7 @@ import {
   validateBackupPayload,
 } from './utils/storage';
 import { buildOfflineHtml, triggerFileDownload } from './utils/offlineExport';
+import { shuffle } from './utils/japanese';
 import { stopSpeech } from './utils/tts';
 import { FlashcardView } from './components/FlashcardView';
 import { QuizView } from './components/QuizView';
@@ -52,6 +60,10 @@ import { SentenceView } from './components/SentenceView';
 import { MemoryView } from './components/MemoryView';
 import { ListView } from './components/ListView';
 import { ImportModal } from './components/ImportModal';
+import { ErrorBookModal } from './components/ErrorBookModal';
+
+/** Hidden for learners until login & Admin/Student role separation is introduced. */
+const SHOW_ADMIN_TOOLS = false;
 
 const NAV_TABS: Array<{ key: MainTab; label: string; icon: typeof Layers }> = [
   { key: 'flashcard', label: 'Flashcard', icon: Layers },
@@ -65,6 +77,7 @@ const NAV_TABS: Array<{ key: MainTab; label: string; icon: typeof Layers }> = [
 const STATUS_OPTIONS: Array<{ key: StatusFilter; label: string }> = [
   { key: 'all', label: 'Tất cả' },
   { key: 'due', label: 'Cần ôn' },
+  { key: 'errors', label: 'Sổ lỗi' },
   { key: 'unmastered', label: 'Chưa thuộc' },
   { key: 'starred', label: 'Từ khó ★' },
   { key: 'mastered', label: 'Đã thuộc ✓' },
@@ -83,20 +96,34 @@ export default function App() {
   const [streak, setStreak] = useState<StreakData>(() => loadStreak());
   const [reflexBest, setReflexBest] = useState<number>(() => loadReflexBest());
   const [prefs, setPrefs] = useState<UiPrefs>(() => loadPrefs());
+  const [errorBook, setErrorBook] = useState<ErrorBookMap>(() => loadErrorBook());
+  const [showFurigana, setShowFurigana] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('jlpt-n1-furigana') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   const [activeTab, setActiveTab] = useState<MainTab>('flashcard');
   const [filterOpen, setFilterOpen] = useState(false);
+  const [mixPickerOpen, setMixPickerOpen] = useState(false);
+  const [mixSeed, setMixSeed] = useState(0);
   const [importOpen, setImportOpen] = useState(false);
+  const [errorBookOpen, setErrorBookOpen] = useState(false);
   const [filters, setFilters] = useState<FilterState>({
     query: '',
     chapter: 'all',
     lesson: 'all',
+    selectedLessons: [],
+    mixShuffle: false,
     status: 'all',
   });
   const [toast, setToast] = useState<ToastState | null>(null);
 
   const restoreInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const lastSingleLessonRef = useRef<{ chapter: string; lesson: string } | null>(null);
 
   const notify = useCallback((msg: string, type: 'success' | 'error' | 'info' = 'info') => {
     setToast({ msg, type });
@@ -124,6 +151,22 @@ export default function App() {
     savePrefs(prefs);
   }, [prefs]);
 
+  useEffect(() => {
+    saveErrorBook(errorBook);
+  }, [errorBook]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('jlpt-n1-furigana', showFurigana ? '1' : '0');
+    } catch {
+      // Ignore storage errors
+    }
+  }, [showFurigana]);
+
+  const toggleFurigana = useCallback(() => {
+    setShowFurigana((v) => !v);
+  }, []);
+
   // Stop audio cleanly when switching tabs
   useEffect(() => {
     stopSpeech();
@@ -150,21 +193,73 @@ export default function App() {
       filters.chapter === 'all'
         ? allWords
         : allWords.filter((w) => w.chapter === filters.chapter);
-    const map = new Map<string, string>();
+    const map = new Map<string, { key: string; chapter: string; lesson: string; title: string; count: number }>();
     for (const w of source) {
-      if (!map.has(w.lesson)) map.set(w.lesson, w.lessonTitle);
+      const key = `${w.chapter}::${w.lesson}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+      } else {
+        map.set(key, {
+          key,
+          chapter: w.chapter,
+          lesson: w.lesson,
+          title: w.lessonTitle,
+          count: 1,
+        });
+      }
     }
-    return Array.from(map.entries());
+    return Array.from(map.values());
   }, [allWords, filters.chapter]);
 
-  const filteredWords = useMemo(() => {
-    const q = filters.query.trim().toLowerCase();
-    return allWords.filter((w) => {
-      if (filters.chapter !== 'all' && w.chapter !== filters.chapter) return false;
-      if (filters.lesson !== 'all' && w.lesson !== filters.lesson) return false;
+  const allLessonKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const w of allWords) set.add(`${w.chapter}::${w.lesson}`);
+    return Array.from(set);
+  }, [allWords]);
 
-      const p = progress[w.id];
+  const statusNeedsProgress =
+    filters.status === 'due' ||
+    filters.status === 'unmastered' ||
+    filters.status === 'starred' ||
+    filters.status === 'mastered';
+  const activeProgressDep = statusNeedsProgress ? progress : null;
+  const activeErrorIdsKey = useMemo(() => {
+    if (filters.status !== 'errors') return '';
+    return Object.keys(errorBook).sort().join('|');
+  }, [filters.status, errorBook]);
+
+  // Freeze error-list order while the user stays in status='errors' so answering
+  // a word (graduating or recording wrong) doesn't reset the active quiz card mid-review.
+  const errorSnapshotRef = useRef<Set<string>>(new Set());
+  const prevStatusRef = useRef<StatusFilter>(filters.status);
+  if (filters.status === 'errors' && prevStatusRef.current !== 'errors') {
+    errorSnapshotRef.current = new Set(Object.keys(errorBook));
+  }
+  prevStatusRef.current = filters.status;
+  // If user clears/opens errors from another place while already on 'errors' and snapshot was empty, hydrate it
+  if (filters.status === 'errors' && errorSnapshotRef.current.size === 0 && Object.keys(errorBook).length > 0) {
+    errorSnapshotRef.current = new Set(Object.keys(errorBook));
+  }
+
+  const baseFilteredWords = useMemo(() => {
+    const q = filters.query.trim().toLowerCase();
+    const hasMixSelection = filters.selectedLessons.length > 0;
+    const selectedSet = hasMixSelection ? new Set(filters.selectedLessons) : null;
+    const errSet = filters.status === 'errors' ? errorSnapshotRef.current : null;
+    void activeErrorIdsKey;
+
+    return allWords.filter((w) => {
+      if (selectedSet) {
+        if (!selectedSet.has(`${w.chapter}::${w.lesson}`)) return false;
+      } else {
+        if (filters.chapter !== 'all' && w.chapter !== filters.chapter) return false;
+        if (filters.lesson !== 'all' && w.lesson !== filters.lesson) return false;
+      }
+
+      const p = activeProgressDep?.[w.id];
       if (filters.status === 'due' && !isWordDueToday(p)) return false;
+      if (errSet && !errSet.has(w.id)) return false;
       if (filters.status === 'unmastered' && p?.mastered) return false;
       if (filters.status === 'starred' && !p?.starred) return false;
       if (filters.status === 'mastered' && !p?.mastered) return false;
@@ -184,7 +279,21 @@ export default function App() {
         .toLowerCase();
       return haystack.includes(q);
     });
-  }, [allWords, filters, progress]);
+  }, [allWords, filters, activeProgressDep, activeErrorIdsKey]);
+
+  const baseFilteredIdsKey = useMemo(
+    () => baseFilteredWords.map((w) => w.id).join('|'),
+    [baseFilteredWords]
+  );
+
+  const filteredWords = useMemo(() => {
+    if (!filters.mixShuffle) return baseFilteredWords;
+    // Reference mixSeed & baseFilteredIdsKey so shuffle only re-runs when filter scope or "Trộn lại" changes
+    void mixSeed;
+    void baseFilteredIdsKey;
+    return shuffle(baseFilteredWords);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baseFilteredIdsKey, filters.mixShuffle, mixSeed]);
 
   const masteredCount = useMemo(
     () => allWords.filter((w) => progress[w.id]?.mastered).length,
@@ -196,15 +305,126 @@ export default function App() {
     [allWords, progress]
   );
 
+  const errorCount = useMemo(
+    () => allWords.filter((w) => Boolean(errorBook[w.id])).length,
+    [allWords, errorBook]
+  );
+
   const activeFilterCount =
     (filters.query.trim() ? 1 : 0) +
-    (filters.chapter !== 'all' ? 1 : 0) +
-    (filters.lesson !== 'all' ? 1 : 0) +
+    (filters.selectedLessons.length > 0
+      ? 1
+      : (filters.chapter !== 'all' ? 1 : 0) + (filters.lesson !== 'all' ? 1 : 0)) +
+    (filters.mixShuffle ? 1 : 0) +
     (filters.status !== 'all' ? 1 : 0);
+
+  const resolveSingleLessonTarget = useCallback(
+    (selectedLessons: string[], preferredChapter: string) => {
+      if (lastSingleLessonRef.current) {
+        return lastSingleLessonRef.current;
+      }
+      if (selectedLessons.length > 0) {
+        const firstKey = selectedLessons[0];
+        const sepIdx = firstKey.indexOf('::');
+        if (sepIdx > 0) {
+          return {
+            chapter: firstKey.slice(0, sepIdx),
+            lesson: firstKey.slice(sepIdx + 2),
+          };
+        }
+      }
+      const fallback = lessons[0];
+      if (fallback) {
+        return { chapter: fallback.chapter, lesson: fallback.lesson };
+      }
+      return { chapter: preferredChapter, lesson: 'all' };
+    },
+    [lessons]
+  );
+
+  const handleExitMixToSingleLesson = useCallback(() => {
+    const target = resolveSingleLessonTarget(filters.selectedLessons, filters.chapter);
+    setFilters((f) => ({
+      ...f,
+      chapter: target.chapter,
+      lesson: target.lesson,
+      selectedLessons: [],
+      mixShuffle: false,
+    }));
+    setMixPickerOpen(false);
+    if (target.lesson !== 'all') {
+      const label =
+        target.chapter !== 'all' ? `${target.chapter} · ${target.lesson}` : target.lesson;
+      notify(`Đã tắt ôn hỗn hợp — chuyển về luyện ${label}.`, 'info');
+    } else {
+      notify('Đã tắt ôn hỗn hợp.', 'info');
+    }
+  }, [filters.selectedLessons, filters.chapter, resolveSingleLessonTarget, notify]);
+
+  const handleToggleMixButton = () => {
+    if (filters.selectedLessons.length > 0) {
+      handleExitMixToSingleLesson();
+      return;
+    }
+    setMixPickerOpen((v) => !v);
+  };
+
+  const toggleSelectedLesson = (lessonKey: string) => {
+    setFilters((f) => {
+      if (f.selectedLessons.length === 0 && f.lesson !== 'all') {
+        lastSingleLessonRef.current = { chapter: f.chapter, lesson: f.lesson };
+      }
+      const exists = f.selectedLessons.includes(lessonKey);
+      const next = exists
+        ? f.selectedLessons.filter((k) => k !== lessonKey)
+        : [...f.selectedLessons, lessonKey];
+      return { ...f, lesson: 'all', selectedLessons: next };
+    });
+  };
+
+  const handleRandomMixLessons = () => {
+    if (filters.selectedLessons.length === 0 && filters.lesson !== 'all') {
+      lastSingleLessonRef.current = { chapter: filters.chapter, lesson: filters.lesson };
+    }
+    const sourceKeys = filters.chapter === 'all' ? allLessonKeys : lessons.map((l) => l.key);
+    const picked = shuffle(sourceKeys).slice(0, Math.min(3, sourceKeys.length));
+    setFilters((f) => ({
+      ...f,
+      lesson: 'all',
+      selectedLessons: picked,
+      mixShuffle: true,
+    }));
+    setMixSeed((s) => s + 1);
+    setMixPickerOpen(true);
+    notify(`Đã chọn ngẫu nhiên ${picked.length} bài để ôn hỗn hợp.`, 'info');
+  };
 
   const markPracticed = useCallback((id: string) => {
     setStreak((prev) => recordWordReviewed(prev, id));
   }, []);
+
+  const handleAnswerResult = useCallback(
+    (id: string, ok: boolean, source: string) => {
+      if (!ok) {
+        setErrorBook((prev) => recordErrorWrong(prev, id, source));
+        return;
+      }
+      setErrorBook((prev) => {
+        const res = recordErrorCorrect(prev, id);
+        if (res.graduated) {
+          const w = allWords.find((item) => item.id === id);
+          window.setTimeout(() => {
+            notify(
+              `Đã hoàn thành 3 lần đúng cách quãng — "${w?.kanji || 'từ này'}" được xóa khỏi Sổ ghi lỗi!`,
+              'success'
+            );
+          }, 0);
+        }
+        return res.next;
+      });
+    },
+    [allWords, notify]
+  );
 
   const handleToggleStar = useCallback((id: string) => {
     setProgress((prev) => {
@@ -222,21 +442,29 @@ export default function App() {
     setStreak((prev) => recordWordReviewed(prev, id));
   }, []);
 
-  const handleRateSrs = useCallback((id: string, rating: SrsRating) => {
-    setProgress((prev) => {
-      const cur = prev[id] ?? { starred: false, mastered: false };
-      const nextSrs = calculateNextSrs(cur.srs, rating);
-      return {
-        ...prev,
-        [id]: {
-          ...cur,
-          mastered: rating >= 3 ? true : cur.mastered,
-          srs: nextSrs,
-        },
-      };
-    });
-    setStreak((prev) => recordWordReviewed(prev, id));
-  }, []);
+  const handleRateSrs = useCallback(
+    (id: string, rating: SrsRating) => {
+      setProgress((prev) => {
+        const cur = prev[id] ?? { starred: false, mastered: false };
+        const nextSrs = calculateNextSrs(cur.srs, rating);
+        return {
+          ...prev,
+          [id]: {
+            ...cur,
+            mastered: rating >= 3 ? true : cur.mastered,
+            srs: nextSrs,
+          },
+        };
+      });
+      setStreak((prev) => recordWordReviewed(prev, id));
+      if (rating === 1) {
+        handleAnswerResult(id, false, 'Flashcard SRS');
+      } else if (rating >= 3) {
+        handleAnswerResult(id, true, 'Flashcard SRS');
+      }
+    },
+    [handleAnswerResult]
+  );
 
   const handleStarWords = useCallback(
     (ids: string[]) => {
@@ -332,7 +560,14 @@ export default function App() {
   };
 
   const handleJumpDueToday = () => {
-    setFilters({ query: '', chapter: 'all', lesson: 'all', status: 'due' });
+    setFilters({
+      query: '',
+      chapter: 'all',
+      lesson: 'all',
+      selectedLessons: [],
+      mixShuffle: false,
+      status: 'due',
+    });
     setActiveTab('flashcard');
     setFilterOpen(false);
   };
@@ -403,9 +638,13 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2.5">
                 <select
                   value={filters.chapter}
-                  onChange={(e) =>
-                    setFilters((f) => ({ ...f, chapter: e.target.value, lesson: 'all' }))
-                  }
+                  onChange={(e) => {
+                    const nextChapter = e.target.value;
+                    if (filters.selectedLessons.length === 0) {
+                      lastSingleLessonRef.current = null;
+                    }
+                    setFilters((f) => ({ ...f, chapter: nextChapter, lesson: 'all' }));
+                  }}
                   className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 >
                   <option value="all">Tất cả chương</option>
@@ -417,17 +656,182 @@ export default function App() {
                 </select>
 
                 <select
-                  value={filters.lesson}
-                  onChange={(e) => setFilters((f) => ({ ...f, lesson: e.target.value }))}
-                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                  value={
+                    filters.selectedLessons.length > 0 || filters.lesson === 'all'
+                      ? 'all'
+                      : filters.chapter !== 'all'
+                        ? `${filters.chapter}::${filters.lesson}`
+                        : lessons.find((item) => item.lesson === filters.lesson)?.key || 'all'
+                  }
+                  disabled={filters.selectedLessons.length > 0}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (val === 'all') {
+                      lastSingleLessonRef.current = null;
+                      setFilters((f) => ({ ...f, lesson: 'all' }));
+                      return;
+                    }
+                    const sepIdx = val.indexOf('::');
+                    const ch = sepIdx > 0 ? val.slice(0, sepIdx) : filters.chapter;
+                    const ls = sepIdx > 0 ? val.slice(sepIdx + 2) : val;
+                    lastSingleLessonRef.current = { chapter: ch, lesson: ls };
+                    setFilters((f) => ({ ...f, chapter: ch, lesson: ls }));
+                  }}
+                  className="min-h-[40px] px-3 rounded-xl border border-slate-200 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
                 >
-                  <option value="all">Tất cả bài học</option>
-                  {lessons.map(([ls, title]) => (
-                    <option key={ls} value={ls}>
-                      {ls} — {title}
+                  <option value="all">
+                    {filters.selectedLessons.length > 0
+                      ? `Đang trộn ${filters.selectedLessons.length} bài`
+                      : 'Tất cả bài học'}
+                  </option>
+                  {lessons.map((item) => (
+                    <option key={item.key} value={item.key}>
+                      {filters.chapter === 'all' ? `${item.chapter} · ` : ''}
+                      {item.lesson} — {item.title}
                     </option>
                   ))}
                 </select>
+              </div>
+
+              {/* Mixed-Lesson Review Controls */}
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={handleToggleMixButton}
+                    aria-pressed={filters.selectedLessons.length > 0}
+                    title={
+                      filters.selectedLessons.length > 0
+                        ? 'Tắt ôn hỗn hợp và tự động chuyển về luyện 1 bài'
+                        : 'Chọn nhiều bài để ôn hỗn hợp'
+                    }
+                    className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      filters.selectedLessons.length > 0
+                        ? 'bg-indigo-600 border-indigo-600 text-white hover:bg-indigo-700'
+                        : mixPickerOpen
+                          ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                          : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-indigo-50'
+                    }`}
+                  >
+                    <Shuffle className="w-3.5 h-3.5" />
+                    {filters.selectedLessons.length > 0
+                      ? `Ôn hỗn hợp (${filters.selectedLessons.length})`
+                      : 'Ôn hỗn hợp nhiều bài'}
+                    {filters.selectedLessons.length > 0 && <X className="w-3.5 h-3.5 ml-0.5" />}
+                  </button>
+                  {filters.selectedLessons.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setMixPickerOpen((v) => !v)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100"
+                    >
+                      {mixPickerOpen ? 'Ẩn chọn bài' : 'Chọn bài'}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleRandomMixLessons}
+                    className="px-2.5 py-1.5 rounded-lg text-xs font-medium border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                  >
+                    Ngẫu nhiên 3 bài
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilters((f) => ({ ...f, mixShuffle: !f.mixShuffle }));
+                      setMixSeed((s) => s + 1);
+                    }}
+                    className={`px-2.5 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                      filters.mixShuffle
+                        ? 'bg-indigo-600 border-indigo-600 text-white'
+                        : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    {filters.mixShuffle ? 'Đang xáo trộn' : 'Xáo trộn thứ tự'}
+                  </button>
+                  {filters.mixShuffle && (
+                    <button
+                      type="button"
+                      onClick={() => setMixSeed((s) => s + 1)}
+                      className="px-2.5 py-1.5 rounded-lg text-xs font-medium text-indigo-700 hover:underline"
+                    >
+                      Trộn lại
+                    </button>
+                  )}
+                </div>
+
+                {mixPickerOpen && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50 p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-slate-600">
+                      <span>
+                        Chọn nhiều bài để ôn trộn ({filteredWords.length.toLocaleString('vi-VN')} từ khớp)
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setFilters((f) => {
+                              if (f.selectedLessons.length === 0 && f.lesson !== 'all') {
+                                lastSingleLessonRef.current = {
+                                  chapter: f.chapter,
+                                  lesson: f.lesson,
+                                };
+                              }
+                              return {
+                                ...f,
+                                lesson: 'all',
+                                selectedLessons: Array.from(
+                                  new Set([...f.selectedLessons, ...lessons.map((l) => l.key)])
+                                ),
+                                mixShuffle: true,
+                              };
+                            })
+                          }
+                          className="font-medium text-indigo-700 hover:underline"
+                        >
+                          Chọn tất cả đang lọc
+                        </button>
+                        {filters.selectedLessons.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={handleExitMixToSingleLesson}
+                            className="font-medium text-rose-600 hover:underline"
+                          >
+                            Tắt & về 1 bài
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div className="max-h-44 overflow-y-auto grid sm:grid-cols-2 gap-1 pr-1">
+                      {lessons.map((item) => {
+                        const checked = filters.selectedLessons.includes(item.key);
+                        return (
+                          <label
+                            key={item.key}
+                            className={`flex items-center gap-2 px-2.5 py-1.5 rounded-lg border text-xs cursor-pointer transition-colors ${
+                              checked
+                                ? 'bg-indigo-50 border-indigo-300 text-indigo-900'
+                                : 'bg-white border-slate-200 text-slate-700 hover:bg-slate-100'
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleSelectedLesson(item.key)}
+                              className="w-3.5 h-3.5 accent-indigo-600 shrink-0"
+                            />
+                            <span className="truncate flex-1">
+                              <strong>{item.chapter} · {item.lesson}</strong> — {item.title}
+                            </span>
+                            <span className="text-[10px] text-slate-400 tabular-nums shrink-0">
+                              {item.count}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* Status filters */}
@@ -450,7 +854,14 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() =>
-                      setFilters({ query: '', chapter: 'all', lesson: 'all', status: 'all' })
+                      setFilters({
+                        query: '',
+                        chapter: 'all',
+                        lesson: 'all',
+                        selectedLessons: [],
+                        mixShuffle: false,
+                        status: 'all',
+                      })
                     }
                     className="px-2.5 py-1.5 text-xs font-medium text-rose-600 hover:underline"
                   >
@@ -480,51 +891,53 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Backup / Restore / Import / Offline HTML */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
-                <button
-                  type="button"
-                  onClick={handleBackup}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors"
-                >
-                  <Download className="w-3.5 h-3.5 shrink-0" />
-                  Sao lưu (.json)
-                </button>
-                <button
-                  type="button"
-                  onClick={() => restoreInputRef.current?.click()}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors"
-                >
-                  <Upload className="w-3.5 h-3.5 shrink-0" />
-                  Khôi phục (.json)
-                </button>
-                <input
-                  ref={restoreInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  onChange={handleRestoreFile}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => {
-                    setFilterOpen(false);
-                    setImportOpen(true);
-                  }}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors"
-                >
-                  <Plus className="w-3.5 h-3.5 shrink-0" />
-                  Nhập thêm từ
-                </button>
-                <button
-                  type="button"
-                  onClick={handleDownloadOfflineHtml}
-                  className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
-                >
-                  <FileDown className="w-3.5 h-3.5 shrink-0" />
-                  Tải HTML offline
-                </button>
-              </div>
+              {/* Admin tools hidden until login & Admin/Student role separation */}
+              {SHOW_ADMIN_TOOLS && (
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    onClick={handleBackup}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors"
+                  >
+                    <Download className="w-3.5 h-3.5 shrink-0" />
+                    Sao lưu (.json)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => restoreInputRef.current?.click()}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium transition-colors"
+                  >
+                    <Upload className="w-3.5 h-3.5 shrink-0" />
+                    Khôi phục (.json)
+                  </button>
+                  <input
+                    ref={restoreInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleRestoreFile}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFilterOpen(false);
+                      setImportOpen(true);
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-semibold transition-colors"
+                  >
+                    <Plus className="w-3.5 h-3.5 shrink-0" />
+                    Nhập thêm từ
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadOfflineHtml}
+                    className="inline-flex items-center justify-center gap-1.5 min-h-[38px] px-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold transition-colors"
+                  >
+                    <FileDown className="w-3.5 h-3.5 shrink-0" />
+                    Tải HTML offline
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -532,7 +945,7 @@ export default function App() {
 
       {/* Streak & Daily Progress Strip */}
       <div className="bg-indigo-50/60 border-b border-indigo-100">
-        <div className="max-w-4xl mx-auto px-4 py-2 flex items-center gap-3 text-xs">
+        <div className="max-w-4xl mx-auto px-4 py-2 flex items-center gap-2.5 sm:gap-3 text-xs">
           <span className="font-semibold text-amber-700 whitespace-nowrap tabular-nums">
             🔥 {streak.streak} ngày
           </span>
@@ -551,8 +964,19 @@ export default function App() {
 
           <button
             type="button"
+            onClick={() => setErrorBookOpen(true)}
+            className={`inline-flex items-center gap-1 font-semibold whitespace-nowrap shrink-0 tabular-nums ${
+              errorCount > 0 ? 'text-rose-600 hover:text-rose-800' : 'text-slate-500 hover:text-slate-800'
+            }`}
+          >
+            <AlertTriangle className="w-3.5 h-3.5" />
+            Sổ lỗi ({errorCount})
+          </button>
+
+          <button
+            type="button"
             onClick={handleJumpDueToday}
-            className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-900 whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1 font-semibold text-indigo-700 hover:text-indigo-900 whitespace-nowrap shrink-0 tabular-nums"
           >
             Cần ôn ({dueCount})
             <ArrowRight className="w-3 h-3" />
@@ -561,12 +985,14 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <main className="max-w-4xl mx-auto px-4 py-5 space-y-5">
+      <main className="max-w-4xl mx-auto px-4 py-3 space-y-4">
         {activeTab === 'flashcard' && (
           <FlashcardView
             words={filteredWords}
             progress={progress}
             prefs={prefs}
+            showFurigana={showFurigana}
+            onToggleFurigana={toggleFurigana}
             onUpdatePrefs={setPrefs}
             onToggleStar={handleToggleStar}
             onToggleMastered={handleToggleMastered}
@@ -578,9 +1004,12 @@ export default function App() {
             words={filteredWords}
             allWords={allWords}
             reflexBest={reflexBest}
+            showFurigana={showFurigana}
+            onToggleFurigana={toggleFurigana}
             onUpdateReflexBest={setReflexBest}
             onStarWords={handleStarWords}
             onPracticeWord={markPracticed}
+            onAnswerResult={handleAnswerResult}
             onNotify={notify}
           />
         )}
@@ -591,7 +1020,10 @@ export default function App() {
           <SentenceView
             words={filteredWords}
             allWords={allWords}
+            showFurigana={showFurigana}
+            onToggleFurigana={toggleFurigana}
             onPracticeWord={markPracticed}
+            onAnswerResult={handleAnswerResult}
           />
         )}
         {activeTab === 'memory' && (
@@ -601,6 +1033,8 @@ export default function App() {
           <ListView
             words={filteredWords}
             progress={progress}
+            showFurigana={showFurigana}
+            onToggleFurigana={toggleFurigana}
             onToggleStar={handleToggleStar}
             onToggleMastered={handleToggleMastered}
           />
@@ -656,15 +1090,39 @@ export default function App() {
         </div>
       )}
 
-      {/* Import Custom Words Modal */}
-      <ImportModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        customWordCount={customWords.length}
-        onImportWords={handleImportWords}
-        onClearCustomWords={handleClearCustomWords}
-        onNotify={notify}
+      {/* Error Notebook Modal (no manual delete) */}
+      <ErrorBookModal
+        open={errorBookOpen}
+        onClose={() => setErrorBookOpen(false)}
+        allWords={allWords}
+        errorBook={errorBook}
+        onPracticeErrors={(mode) => {
+          errorSnapshotRef.current = new Set(Object.keys(errorBook));
+          setFilters({
+            query: '',
+            chapter: 'all',
+            lesson: 'all',
+            selectedLessons: [],
+            mixShuffle: false,
+            status: 'errors',
+          });
+          setActiveTab(mode);
+          setErrorBookOpen(false);
+          setFilterOpen(false);
+        }}
       />
+
+      {/* Import Custom Words Modal (admin only) */}
+      {SHOW_ADMIN_TOOLS && (
+        <ImportModal
+          open={importOpen}
+          onClose={() => setImportOpen(false)}
+          customWordCount={customWords.length}
+          onImportWords={handleImportWords}
+          onClearCustomWords={handleClearCustomWords}
+          onNotify={notify}
+        />
+      )}
     </div>
   );
 }

@@ -1,5 +1,7 @@
 import {
   BackupPayload,
+  ErrorBookMap,
+  ErrorEntry,
   ProgressMap,
   SrsRating,
   SrsState,
@@ -14,7 +16,13 @@ export const STORAGE_KEYS = {
   REFLEX_BEST: 'jlpt-n1-reflex-best',
   CUSTOM_WORDS: 'jlpt-n1-custom-words',
   PREFS: 'jlpt-n1-prefs',
+  ERROR_BOOK: 'jlpt-n1-error-book',
 } as const;
+
+/** Graduation rule for Sổ ghi lỗi: 3 consecutive correct answers spaced at least 6 hours apart. */
+export const ERROR_GRADUATE_REQUIRED_STREAK = 3;
+export const ERROR_MIN_GAP_HOURS = 6;
+const ERROR_MIN_GAP_MS = ERROR_MIN_GAP_HOURS * 60 * 60 * 1000;
 
 export function getTodayStr(): string {
   const d = new Date();
@@ -241,6 +249,90 @@ export function loadPrefs(): UiPrefs {
 
 export function savePrefs(prefs: UiPrefs): void {
   safeWrite(STORAGE_KEYS.PREFS, prefs);
+}
+
+export function loadErrorBook(): ErrorBookMap {
+  const obj = safeRead<ErrorBookMap>(STORAGE_KEYS.ERROR_BOOK, {});
+  return obj && typeof obj === 'object' && !Array.isArray(obj) ? obj : {};
+}
+
+export function saveErrorBook(book: ErrorBookMap): void {
+  safeWrite(STORAGE_KEYS.ERROR_BOOK, book);
+}
+
+export function isErrorEntryEligible(entry: ErrorEntry, nowMs = Date.now()): boolean {
+  if (!entry.lastCorrectAt) return true;
+  const lastMs = Date.parse(entry.lastCorrectAt);
+  if (!Number.isFinite(lastMs)) return true;
+  return nowMs - lastMs >= ERROR_MIN_GAP_MS;
+}
+
+export function formatErrorWaitStatus(entry: ErrorEntry, nowMs = Date.now()): string {
+  if (!entry.lastCorrectAt) {
+    return `Sẵn sàng tính lần ${entry.correctStreak + 1}/${ERROR_GRADUATE_REQUIRED_STREAK}`;
+  }
+  const lastMs = Date.parse(entry.lastCorrectAt);
+  if (!Number.isFinite(lastMs)) {
+    return `Sẵn sàng tính lần ${entry.correctStreak + 1}/${ERROR_GRADUATE_REQUIRED_STREAK}`;
+  }
+  const remainingMs = ERROR_MIN_GAP_MS - (nowMs - lastMs);
+  if (remainingMs <= 0) {
+    return `Sẵn sàng tính lần ${entry.correctStreak + 1}/${ERROR_GRADUATE_REQUIRED_STREAK}`;
+  }
+  const totalMins = Math.ceil(remainingMs / 60000);
+  const hours = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hours > 0) return `Đang chờ · quay lại sau ${hours}g ${mins}p`;
+  return `Đang chờ · quay lại sau ${mins}p`;
+}
+
+export function recordErrorWrong(
+  prev: ErrorBookMap,
+  wordId: string,
+  source?: string
+): ErrorBookMap {
+  const existing = prev[wordId];
+  const nextEntry: ErrorEntry = {
+    wordId,
+    wrongCount: (existing?.wrongCount ?? 0) + 1,
+    correctStreak: 0,
+    lastWrongAt: new Date().toISOString(),
+    lastCorrectAt: undefined,
+    lastSource: source || existing?.lastSource,
+  };
+  return { ...prev, [wordId]: nextEntry };
+}
+
+export function recordErrorCorrect(
+  prev: ErrorBookMap,
+  wordId: string,
+  nowMs = Date.now()
+): { next: ErrorBookMap; credited: boolean; graduated: boolean } {
+  const existing = prev[wordId];
+  if (!existing) {
+    return { next: prev, credited: false, graduated: false };
+  }
+  if (!isErrorEntryEligible(existing, nowMs)) {
+    return { next: prev, credited: false, graduated: false };
+  }
+  const nextStreak = existing.correctStreak + 1;
+  if (nextStreak >= ERROR_GRADUATE_REQUIRED_STREAK) {
+    const next = { ...prev };
+    delete next[wordId];
+    return { next, credited: true, graduated: true };
+  }
+  return {
+    next: {
+      ...prev,
+      [wordId]: {
+        ...existing,
+        correctStreak: nextStreak,
+        lastCorrectAt: new Date(nowMs).toISOString(),
+      },
+    },
+    credited: true,
+    graduated: false,
+  };
 }
 
 /**

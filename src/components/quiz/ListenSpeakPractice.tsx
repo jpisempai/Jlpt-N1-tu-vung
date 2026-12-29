@@ -8,14 +8,19 @@ import {
   maskSentence,
   shuffle,
 } from '../../utils/japanese';
+import { pickHardDistractors } from '../../utils/distractors';
 import { speakJapanese } from '../../utils/tts';
+import { FuriganaText } from '../FuriganaText';
 
-type PracticeMode = 'listen-mc' | 'dictation' | 'shadowing';
+type PracticeMode = 'listen-word' | 'listen-mc' | 'dictation' | 'shadowing';
 
 interface ListenSpeakPracticeProps {
   words: VocabItem[];
   allWords: VocabItem[];
+  showFurigana: boolean;
+  onToggleFurigana: () => void;
   onPracticeWord?: (id: string) => void;
+  onAnswerResult?: (id: string, ok: boolean, source: string) => void;
 }
 
 interface SpeechRecognitionAlternativeLike {
@@ -53,13 +58,16 @@ function getSpeechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
 export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
   words,
   allWords,
+  showFurigana,
+  onToggleFurigana,
   onPracticeWord,
+  onAnswerResult,
 }) => {
-  const [mode, setMode] = useState<PracticeMode>('listen-mc');
+  const [mode, setMode] = useState<PracticeMode>('listen-word');
   const [deck, setDeck] = useState<VocabItem[]>(() => shuffle(words));
   const [idx, setIdx] = useState(0);
 
-  // Listen MC state
+  // Listen Word / Listen Sentence MC state
   const [pickedId, setPickedId] = useState<string | null>(null);
 
   // Dictation state
@@ -75,20 +83,64 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
   const recogRef = useRef<SpeechRecognitionLike | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
+  const recordedUrlRef = useRef<string | null>(null);
+  const pendingResultRef = useRef<{ id: string; ok: boolean; source: string } | null>(null);
+  const onAnswerResultRef = useRef(onAnswerResult);
+  onAnswerResultRef.current = onAnswerResult;
+
+  const flushPendingResult = () => {
+    const pending = pendingResultRef.current;
+    if (!pending) return;
+    pendingResultRef.current = null;
+    onAnswerResultRef.current?.(pending.id, pending.ok, pending.source);
+  };
+
+  // Flush any unrecorded answer when unmounting or switching quiz sub-tab
+  useEffect(() => {
+    return () => {
+      flushPendingResult();
+    };
+  }, []);
+
+  const wordsSignature = useMemo(
+    () => words.map((w) => w.id).sort().join('|'),
+    [words]
+  );
 
   useEffect(() => {
-    setDeck(shuffle(words));
+    flushPendingResult();
+    const filteredByMode =
+      mode === 'dictation'
+        ? words.filter((w) => w.exampleJp && w.exampleJp.length >= 4 && maskSentence(w.exampleJp, w.kanji, w.hira).found)
+        : mode === 'listen-mc'
+          ? words.filter((w) => w.exampleJp && w.exampleJp.length >= 4 && w.exampleVi && w.exampleVi.trim().length >= 6)
+          : mode === 'shadowing'
+            ? words.filter((w) => w.exampleJp && w.exampleJp.length >= 4)
+            : words;
+    setDeck(shuffle(filteredByMode.length > 0 ? filteredByMode : words));
     setIdx(0);
     setPickedId(null);
     setTyped('');
     setDictResult(null);
     setTranscript('');
     setShadowError('');
-  }, [words, mode]);
+    if (recordedUrlRef.current) {
+      URL.revokeObjectURL(recordedUrlRef.current);
+      recordedUrlRef.current = null;
+      setRecordedUrl(null);
+    }
+    // Only reset deck when the actual word set IDs or practice mode change
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [wordsSignature, mode]);
+
+  recordedUrlRef.current = recordedUrl;
 
   useEffect(() => {
     return () => {
-      if (recordedUrl) URL.revokeObjectURL(recordedUrl);
+      if (recordedUrlRef.current) {
+        URL.revokeObjectURL(recordedUrlRef.current);
+        recordedUrlRef.current = null;
+      }
       try {
         recogRef.current?.stop();
       } catch {
@@ -102,16 +154,17 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
         }
       }
     };
-  }, [recordedUrl]);
+  }, []);
 
   const current = deck[idx % Math.max(1, deck.length)];
   const pool = allWords.length >= 4 ? allWords : words;
 
   const mcOptions = useMemo(() => {
     if (!current) return [];
-    const others = shuffle(pool.filter((w) => w.id !== current.id)).slice(0, 3);
-    return shuffle([current, ...others]);
-  }, [current, pool]);
+    const distMode = mode === 'listen-mc' ? 'sentence-meaning' : 'listen-meaning';
+    const distractors = pickHardDistractors(current, pool, distMode, 3);
+    return shuffle([current, ...distractors]);
+  }, [current, pool, mode]);
 
   const masked = useMemo(() => {
     if (!current) return null;
@@ -127,7 +180,9 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
   }, [current, transcript]);
 
   const goNext = () => {
-    setIdx((i) => (i + 1) % Math.max(1, deck.length));
+    flushPendingResult();
+    const nextIdx = (idx + 1) % Math.max(1, deck.length);
+    setIdx(nextIdx);
     setPickedId(null);
     setTyped('');
     setDictResult(null);
@@ -137,14 +192,21 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
       URL.revokeObjectURL(recordedUrl);
       setRecordedUrl(null);
     }
+    const nextWord = deck[nextIdx];
+    if (mode === 'listen-word' && nextWord) {
+      speakJapanese(nextWord.kanji || nextWord.hira, 1);
+    } else if (mode === 'listen-mc' && nextWord?.exampleJp) {
+      speakJapanese(nextWord.exampleJp, 1);
+    }
   };
 
   const handleDictSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!current || !typed.trim()) return;
+    if (!current || dictResult !== null || !typed.trim()) return;
     const ok = isJapaneseAnswerCorrect(typed, current, masked?.matched);
     setDictResult(ok);
     onPracticeWord?.(current.id);
+    pendingResultRef.current = { id: current.id, ok, source: 'Chép từ thiếu' };
   };
 
   const stopRecording = () => {
@@ -245,63 +307,74 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
     );
   }
 
+  const isCurrentAnswered =
+    ((mode === 'listen-word' || mode === 'listen-mc') && pickedId !== null) ||
+    (mode === 'dictation' && dictResult !== null);
+
   return (
-    <div className="space-y-4">
-      <div className="grid grid-cols-3 gap-1.5">
-        {([
-          { k: 'listen-mc', l: 'Nghe câu chọn nghĩa' },
-          { k: 'dictation', l: 'Chép từ thiếu' },
-          { k: 'shadowing', l: 'Luyện nói' },
-        ] as const).map((m) => (
+    <div className="space-y-3">
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs text-slate-500 tabular-nums truncate">
+            <span>
+              Câu <strong className="text-slate-900">{idx + 1}</strong> / {deck.length}
+            </span>
+            <span className="text-slate-300" aria-hidden="true">·</span>
+            <span className="truncate">{current.pos}</span>
+          </div>
           <button
-            key={m.k}
             type="button"
-            onClick={() => setMode(m.k)}
-            className={`min-h-[40px] px-2 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
-              mode === m.k
-                ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
-                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            onClick={goNext}
+            className={`min-h-[34px] px-3 rounded-lg inline-flex items-center gap-1 text-xs font-semibold whitespace-nowrap shrink-0 transition-colors ${
+              isCurrentAnswered
+                ? 'bg-indigo-600 hover:bg-indigo-700 text-white'
+                : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
             }`}
           >
-            {m.l}
+            Tiếp <ChevronRight className="w-3.5 h-3.5" />
           </button>
-        ))}
-      </div>
-
-      <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-5">
-        <div className="flex items-center justify-between text-xs text-slate-500 tabular-nums">
-          <span>Câu {idx + 1} / {deck.length}</span>
-          <span>{current.pos}</span>
         </div>
 
-        {/* Mode 1: Listen Sentence -> Choose Vietnamese Meaning */}
-        {mode === 'listen-mc' && (
+        {/* Mode 0: Listen Word -> Choose Vietnamese Meaning */}
+        {mode === 'listen-word' && (
           <>
-            <div className="flex flex-wrap items-center justify-center gap-2 py-2">
+            <div className="flex flex-wrap items-center justify-center gap-2 py-1">
               <button
                 type="button"
-                onClick={() => speakJapanese(current.exampleJp, 1)}
-                className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
+                onClick={() => speakJapanese(current.kanji || current.hira, 1)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
               >
                 <Volume2 className="w-4 h-4" />
-                Nghe câu ví dụ
+                Nghe từ (1.0x)
               </button>
               <button
                 type="button"
-                onClick={() => speakJapanese(current.exampleJp, 0.7)}
-                className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium transition-colors"
+                onClick={() => speakJapanese(current.kanji || current.hira, 0.7)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium transition-colors"
               >
                 <Turtle className="w-4 h-4" />
                 Chậm 0.7x
               </button>
             </div>
 
-            {pickedId !== null && (
-              <div className="p-3.5 rounded-xl bg-slate-50 space-y-1 text-center">
-                <p className="font-jp text-sm sm:text-base font-medium text-slate-900">
-                  {current.exampleJp}
-                </p>
-                <p className="text-xs text-slate-600">{current.exampleVi}</p>
+            {pickedId === null ? (
+              <p className="text-center text-xs text-slate-400">
+                Chữ Nhật được ẩn cho đến khi bạn chọn đáp án
+              </p>
+            ) : (
+              <div className="p-3 rounded-xl bg-slate-50 space-y-1 text-center">
+                <div className="font-jp text-xl font-bold text-slate-900">{current.kanji}</div>
+                <div className="font-jp text-sm text-indigo-600">{current.hira}</div>
+                {current.exampleJp && (
+                  <p className="font-jp text-xs sm:text-sm text-slate-700 pt-0.5 leading-loose">
+                    <FuriganaText
+                      text={current.exampleJp}
+                      kanji={current.kanji}
+                      hira={current.hira}
+                      enabled={showFurigana}
+                    />
+                  </p>
+                )}
               </div>
             )}
 
@@ -323,8 +396,13 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
                     onClick={() => {
                       setPickedId(opt.id);
                       onPracticeWord?.(current.id);
+                      pendingResultRef.current = {
+                        id: current.id,
+                        ok: opt.id === current.id,
+                        source: 'Nghe từ chọn nghĩa',
+                      };
                     }}
-                    className={`min-h-[50px] px-4 py-2.5 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 ${cls}`}
+                    className={`min-h-[48px] px-3.5 py-2 rounded-xl border text-left text-sm font-medium flex items-center justify-between gap-2 ${cls}`}
                   >
                     <span>{opt.meaning}</span>
                     {pickedId !== null && isAns && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
@@ -333,16 +411,84 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
                 );
               })}
             </div>
+          </>
+        )}
 
-            {pickedId !== null && (
+        {/* Mode 1: Listen Sentence -> Choose Vietnamese Meaning */}
+        {mode === 'listen-mc' && (
+          <>
+            <div className="flex flex-wrap items-center justify-center gap-2 py-1">
               <button
                 type="button"
-                onClick={goNext}
-                className="w-full min-h-[44px] inline-flex items-center justify-center gap-1 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
+                onClick={() => speakJapanese(current.exampleJp, 1)}
+                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
               >
-                Câu tiếp <ChevronRight className="w-4 h-4" />
+                <Volume2 className="w-4 h-4" />
+                Nghe câu ví dụ
               </button>
+              <button
+                type="button"
+                onClick={() => speakJapanese(current.exampleJp, 0.7)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-medium transition-colors"
+              >
+                <Turtle className="w-4 h-4" />
+                Chậm 0.7x
+              </button>
+            </div>
+
+            {pickedId === null ? (
+              <p className="text-center text-xs text-slate-400">
+                Chọn bản dịch đúng của câu bạn vừa nghe
+              </p>
+            ) : (
+              <div className="p-3 rounded-xl bg-slate-50 space-y-1 text-center">
+                <p className="font-jp text-sm sm:text-base font-medium text-slate-900 leading-relaxed">
+                  <FuriganaText
+                    text={current.exampleJp}
+                    kanji={current.kanji}
+                    hira={current.hira}
+                    enabled={showFurigana}
+                  />
+                </p>
+                <p className="text-xs text-indigo-700 font-medium">
+                  Từ khóa: <span className="font-jp">{current.kanji}</span> ({current.hira}) — {current.meaning}
+                </p>
+              </div>
             )}
+
+            <div className="grid gap-2">
+              {mcOptions.map((opt) => {
+                const isAns = opt.id === current.id;
+                const isPicked = pickedId === opt.id;
+                let cls = 'bg-slate-50 border-slate-200 text-slate-800 hover:bg-indigo-50';
+                if (pickedId !== null) {
+                  if (isAns) cls = 'bg-emerald-50 border-emerald-400 text-emerald-900';
+                  else if (isPicked) cls = 'bg-rose-50 border-rose-400 text-rose-900';
+                  else cls = 'bg-slate-50 border-slate-200 text-slate-400 opacity-70';
+                }
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={pickedId !== null}
+                    onClick={() => {
+                      setPickedId(opt.id);
+                      onPracticeWord?.(current.id);
+                      pendingResultRef.current = {
+                        id: current.id,
+                        ok: opt.id === current.id,
+                        source: 'Nghe câu chọn nghĩa',
+                      };
+                    }}
+                    className={`min-h-[52px] px-3.5 py-2.5 rounded-xl border text-left text-xs sm:text-sm font-medium leading-snug flex items-center justify-between gap-2 ${cls}`}
+                  >
+                    <span>{opt.exampleVi}</span>
+                    {pickedId !== null && isAns && <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />}
+                    {pickedId !== null && isPicked && !isAns && <XCircle className="w-4 h-4 text-rose-600 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
           </>
         )}
 
@@ -353,7 +499,7 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
               <button
                 type="button"
                 onClick={() => speakJapanese(current.exampleJp, 1)}
-                className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
+                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
               >
                 <Volume2 className="w-4 h-4" />
                 Nghe câu
@@ -361,26 +507,27 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
               <button
                 type="button"
                 onClick={() => speakJapanese(current.exampleJp, 0.7)}
-                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-50 text-indigo-700 text-sm font-medium hover:bg-indigo-100"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-indigo-50 text-indigo-700 text-sm font-medium hover:bg-indigo-100"
               >
                 <Turtle className="w-4 h-4" />
                 Chậm 0.7x
               </button>
             </div>
 
-            <div className="p-4 rounded-xl bg-slate-50 text-center space-y-1.5">
+            <div className="p-3.5 rounded-xl bg-slate-50 text-center space-y-1">
               <p className="font-jp text-base sm:text-lg text-slate-900 leading-relaxed">
                 {masked.masked}
               </p>
               <p className="text-xs text-slate-500">{current.exampleVi}</p>
             </div>
 
-            <form onSubmit={handleDictSubmit} className="space-y-3">
+            <form onSubmit={handleDictSubmit} className="space-y-2.5">
               <input
                 value={typed}
+                disabled={dictResult !== null}
                 onChange={(e) => setTyped(e.target.value)}
                 placeholder="Gõ từ còn thiếu (chấp nhận cả Kanji hoặc Hiragana)..."
-                className="w-full min-h-[46px] px-4 rounded-xl border border-slate-200 font-jp text-base focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                className="w-full min-h-[44px] px-4 rounded-xl border border-slate-200 font-jp text-base focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
               />
 
               {dictResult !== null && (
@@ -396,21 +543,13 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
                 </div>
               )}
 
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  className="flex-1 min-h-[44px] rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700"
-                >
-                  Kiểm tra
-                </button>
-                <button
-                  type="button"
-                  onClick={goNext}
-                  className="flex-1 min-h-[44px] rounded-xl bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200"
-                >
-                  Câu tiếp →
-                </button>
-              </div>
+              <button
+                type="submit"
+                disabled={dictResult !== null}
+                className="w-full min-h-[42px] rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50"
+              >
+                Kiểm tra
+              </button>
             </form>
           </>
         )}
@@ -418,9 +557,14 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
         {/* Mode 3: Shadowing */}
         {mode === 'shadowing' && (
           <>
-            <div className="space-y-2 text-center">
-              <p className="font-jp text-lg sm:text-xl font-semibold text-slate-900 leading-relaxed">
-                {current.exampleJp}
+            <div className="space-y-1.5 text-center">
+              <p className="font-jp text-lg sm:text-xl font-semibold text-slate-900 leading-loose">
+                <FuriganaText
+                  text={current.exampleJp}
+                  kanji={current.kanji}
+                  hira={current.hira}
+                  enabled={showFurigana}
+                />
               </p>
               <p className="text-xs sm:text-sm text-slate-600">{current.exampleVi}</p>
               <p className="text-xs text-indigo-600 font-jp">
@@ -429,6 +573,87 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
             </div>
 
             <div className="flex flex-wrap items-center justify-center gap-2">
+              <button
+                type="button"
+                onClick={() => speakJapanese(current.exampleJp, rate)}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold"
+              >
+                <Volume2 className="w-4 h-4" />
+                Nghe mẫu ({rate}x)
+              </button>
+              {!isRecording ? (
+                <button
+                  type="button"
+                  onClick={startShadowRecording}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
+                >
+                  <Mic className="w-4 h-4" />
+                  Đọc & ghi âm
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={stopRecording}
+                  className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors"
+                >
+                  <Square className="w-4 h-4 fill-white" />
+                  Dừng ghi âm
+                </button>
+              )}
+
+              {recordedUrl && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const a = new Audio(recordedUrl);
+                    a.play().catch(() => {});
+                  }}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-sm font-semibold"
+                >
+                  <Play className="w-4 h-4" />
+                  Nghe lại
+                </button>
+              )}
+            </div>
+
+            {shadowError && (
+              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-center">
+                {shadowError}
+              </p>
+            )}
+
+            {transcript && shadowScore && (
+              <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-1.5 text-center">
+                <div className="text-2xl font-bold text-indigo-700 tabular-nums">
+                  {shadowScore.pct}% độ khớp
+                </div>
+                <div className="text-xs text-slate-600">
+                  Độ giống câu: {shadowScore.simPct}% ·{' '}
+                  {shadowScore.hit ? (
+                    <span className="text-emerald-700 font-semibold">Trúng từ khóa ✓</span>
+                  ) : (
+                    <span className="text-rose-700 font-semibold">Chưa trúng từ khóa</span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 pt-0.5">
+                  Nhận diện: <span className="font-jp text-slate-800">{transcript}</span>
+                </div>
+              </div>
+            )}
+
+            {/* Shadowing speed & Furigana options tucked at bottom of card */}
+            <div className="flex flex-wrap items-center justify-center gap-1.5 pt-2 border-t border-slate-100">
+              <button
+                type="button"
+                onClick={onToggleFurigana}
+                className={`px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors ${
+                  showFurigana
+                    ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                    : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                Furigana
+              </button>
               {([0.75, 1, 1.15] as const).map((r) => (
                 <button
                   key={r}
@@ -443,86 +668,32 @@ export const ListenSpeakPractice: React.FC<ListenSpeakPracticeProps> = ({
                   {r}x
                 </button>
               ))}
-              <button
-                type="button"
-                onClick={() => speakJapanese(current.exampleJp, rate)}
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-sm font-semibold"
-              >
-                <Volume2 className="w-4 h-4" />
-                Nghe mẫu
-              </button>
             </div>
-
-            <div className="flex flex-wrap items-center justify-center gap-2.5">
-              {!isRecording ? (
-                <button
-                  type="button"
-                  onClick={startShadowRecording}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold transition-colors"
-                >
-                  <Mic className="w-4 h-4" />
-                  Bắt đầu đọc & ghi âm
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={stopRecording}
-                  className="inline-flex items-center gap-2 px-5 py-3 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-sm font-semibold transition-colors"
-                >
-                  <Square className="w-4 h-4 fill-white" />
-                  Dừng ghi âm
-                </button>
-              )}
-
-              {recordedUrl && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const a = new Audio(recordedUrl);
-                    a.play().catch(() => {});
-                  }}
-                  className="inline-flex items-center gap-1.5 px-4 py-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-sm font-semibold"
-                >
-                  <Play className="w-4 h-4" />
-                  Nghe lại bản ghi
-                </button>
-              )}
-            </div>
-
-            {shadowError && (
-              <p className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-xl p-3 text-center">
-                {shadowError}
-              </p>
-            )}
-
-            {transcript && shadowScore && (
-              <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2 text-center">
-                <div className="text-2xl font-bold text-indigo-700 tabular-nums">
-                  {shadowScore.pct}% độ khớp
-                </div>
-                <div className="text-xs text-slate-600">
-                  Bigram Dice: {shadowScore.simPct}% ·{' '}
-                  {shadowScore.hit ? (
-                    <span className="text-emerald-700 font-semibold">Trúng từ khóa ✓</span>
-                  ) : (
-                    <span className="text-rose-700 font-semibold">Chưa trúng từ khóa</span>
-                  )}
-                </div>
-                <div className="text-xs text-slate-500 pt-1">
-                  Nhận diện: <span className="font-jp text-slate-800">{transcript}</span>
-                </div>
-              </div>
-            )}
-
-            <button
-              type="button"
-              onClick={goNext}
-              className="w-full min-h-[42px] rounded-xl bg-slate-100 text-slate-700 text-sm font-medium hover:bg-slate-200"
-            >
-              Câu tiếp theo →
-            </button>
           </>
         )}
+      </div>
+
+      {/* Mode selector moved BELOW the play card */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+        {([
+          { k: 'listen-word', l: 'Nghe từ chọn nghĩa' },
+          { k: 'listen-mc', l: 'Nghe câu chọn nghĩa' },
+          { k: 'dictation', l: 'Chép từ thiếu' },
+          { k: 'shadowing', l: 'Luyện nói' },
+        ] as const).map((m) => (
+          <button
+            key={m.k}
+            type="button"
+            onClick={() => setMode(m.k)}
+            className={`min-h-[38px] px-2 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+              mode === m.k
+                ? 'bg-indigo-50 border-indigo-300 text-indigo-700'
+                : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50'
+            }`}
+          >
+            {m.l}
+          </button>
+        ))}
       </div>
     </div>
   );

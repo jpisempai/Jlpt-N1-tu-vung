@@ -1,13 +1,15 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Timer, Trophy, Check, X, RotateCcw } from 'lucide-react';
 import { VocabItem } from '../../types/vocab';
 import { shuffle } from '../../utils/japanese';
+import { pickHardDistractors } from '../../utils/distractors';
 
 interface ReflexGameProps {
   words: VocabItem[];
   allWords: VocabItem[];
   bestScore: number;
   onUpdateBest: (score: number) => void;
+  onAnswerResult?: (id: string, ok: boolean, source: string) => void;
 }
 
 interface ReflexRound {
@@ -22,8 +24,9 @@ function makeRound(words: VocabItem[], pool: VocabItem[]): ReflexRound {
   if (isMatch) {
     return { word, shownMeaning: word.meaning, isMatch: true };
   }
-  const others = shuffle(pool.filter((w) => w.id !== word.id));
-  return { word, shownMeaning: others[0].meaning, isMatch: false };
+  const hard = pickHardDistractors(word, pool, 'meaning', 3);
+  const chosen = hard.length > 0 ? shuffle(hard)[0] : shuffle(pool.filter((w) => w.id !== word.id))[0];
+  return { word, shownMeaning: chosen.meaning, isMatch: false };
 }
 
 export const ReflexGame: React.FC<ReflexGameProps> = ({
@@ -31,6 +34,7 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
   allWords,
   bestScore,
   onUpdateBest,
+  onAnswerResult,
 }) => {
   const [phase, setPhase] = useState<'idle' | 'playing' | 'done'>('idle');
   const [timeLeft, setTimeLeft] = useState(60);
@@ -38,10 +42,29 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
   const [combo, setCombo] = useState(0);
   const [round, setRound] = useState<ReflexRound | null>(null);
   const [flash, setFlash] = useState<'ok' | 'bad' | null>(null);
+  const pendingResultsRef = useRef<Array<{ id: string; ok: boolean }>>([]);
+  const onAnswerResultRef = useRef(onAnswerResult);
+  onAnswerResultRef.current = onAnswerResult;
+
+  const flushPendingResults = useCallback(() => {
+    const batch = pendingResultsRef.current;
+    if (batch.length === 0) return;
+    pendingResultsRef.current = [];
+    batch.forEach((item) => {
+      onAnswerResultRef.current?.(item.id, item.ok, 'Phản xạ 60s');
+    });
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      flushPendingResults();
+    };
+  }, [flushPendingResults]);
 
   const pool = allWords.length >= 2 ? allWords : words;
 
   const startGame = () => {
+    flushPendingResults();
     setScore(0);
     setCombo(0);
     setTimeLeft(60);
@@ -66,14 +89,18 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
   }, [phase]);
 
   useEffect(() => {
-    if (phase === 'done' && score > bestScore) {
-      onUpdateBest(score);
+    if (phase === 'done') {
+      flushPendingResults();
+      if (score > bestScore) {
+        onUpdateBest(score);
+      }
     }
-  }, [phase, score, bestScore, onUpdateBest]);
+  }, [phase, score, bestScore, onUpdateBest, flushPendingResults]);
 
   const answer = (userSaysTrue: boolean) => {
     if (!round || phase !== 'playing') return;
     const ok = userSaysTrue === round.isMatch;
+    pendingResultsRef.current.push({ id: round.word.id, ok });
     if (ok) {
       setScore((s) => s + 1);
       setCombo((c) => c + 1);
@@ -139,21 +166,9 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
   }
 
   return (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
-        <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${timeLeft <= 10 ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'}`}>
-          <Timer className="w-3.5 h-3.5" />
-          {timeLeft}s
-        </span>
-        <span className="text-slate-700">
-          Điểm: <strong className="text-indigo-700">{score}</strong>
-          <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
-          Combo: <strong className="text-amber-600">{combo}</strong>
-        </span>
-      </div>
-
+    <div className="space-y-3">
       <div
-        className={`bg-white rounded-2xl border p-6 sm:p-8 text-center transition-colors ${
+        className={`bg-white rounded-2xl border p-4 sm:p-6 text-center transition-colors space-y-4 ${
           flash === 'ok'
             ? 'border-emerald-400 bg-emerald-50/40'
             : flash === 'bad'
@@ -161,19 +176,33 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
               : 'border-slate-200'
         }`}
       >
-        <div className="font-jp text-4xl font-bold text-slate-900">{round?.word.kanji}</div>
-        <div className="font-jp text-sm text-indigo-600 mt-1">{round?.word.hira}</div>
-        <div className="my-5 border-t border-slate-100" />
-        <div className="text-lg sm:text-xl font-semibold text-slate-800">
-          {round?.shownMeaning}
+        <div className="flex items-center justify-between text-xs font-semibold tabular-nums">
+          <span className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg ${timeLeft <= 10 ? 'bg-rose-50 text-rose-700' : 'bg-indigo-50 text-indigo-700'}`}>
+            <Timer className="w-3.5 h-3.5" />
+            {timeLeft}s
+          </span>
+          <span className="text-slate-700">
+            Điểm: <strong className="text-indigo-700">{score}</strong>
+            <span className="mx-1.5 text-slate-300" aria-hidden="true">·</span>
+            Combo: <strong className="text-amber-600">{combo}</strong>
+          </span>
+        </div>
+
+        <div className="py-2">
+          <div className="font-jp text-3xl sm:text-4xl font-bold text-slate-900">{round?.word.kanji}</div>
+          <div className="font-jp text-sm text-indigo-600 mt-1">{round?.word.hira}</div>
+          <div className="my-4 border-t border-slate-100" />
+          <div className="text-base sm:text-xl font-semibold text-slate-800">
+            {round?.shownMeaning}
+          </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-2 gap-2.5">
         <button
           type="button"
           onClick={() => answer(false)}
-          className="min-h-[58px] inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-base font-bold active:scale-[0.98] transition-all"
+          className="min-h-[54px] inline-flex items-center justify-center gap-2 rounded-2xl bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-base font-bold active:scale-[0.98] transition-all"
         >
           <X className="w-5 h-5" />
           SAI
@@ -181,7 +210,7 @@ export const ReflexGame: React.FC<ReflexGameProps> = ({
         <button
           type="button"
           onClick={() => answer(true)}
-          className="min-h-[58px] inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-base font-bold active:scale-[0.98] transition-all"
+          className="min-h-[54px] inline-flex items-center justify-center gap-2 rounded-2xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-700 text-base font-bold active:scale-[0.98] transition-all"
         >
           <Check className="w-5 h-5" />
           ĐÚNG
